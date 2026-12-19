@@ -186,7 +186,8 @@ public abstract class SlTileInstance : IWidgetInstance
             return ($"Escolha {DeviceLabel.ToLowerInvariant()}", TilePalette.Warn, null);
         if (Device is not { } device)
             return Hub.Devices.Count == 0 ? ("Conectando…", TilePalette.Cool, null) : ("Não achei o dispositivo", TilePalette.Error, null);
-        if (!device.Online)
+        // Controle de infravermelho é virtual: quem fica offline é o hub (o online dele na lista não diz nada).
+        if (!device.Online && !TuyaCategory.IsInfraredRemote(device.Category))
             return ("Offline", TilePalette.Faint, device.Name);
         return null;
     }

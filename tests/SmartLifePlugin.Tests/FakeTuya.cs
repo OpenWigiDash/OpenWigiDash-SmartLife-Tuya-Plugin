@@ -25,6 +25,12 @@ internal sealed class FakeTuya : HttpMessageHandler
 
     public Dictionary<string, JsonObject> AcStatus { get; } = [];
 
+    /// <summary>Teclas padrão por controle (o "result" de /keys).</summary>
+    public Dictionary<string, JsonObject> Keys { get; } = [];
+
+    /// <summary>Teclas aprendidas por controle (o "result" de /learning-codes).</summary>
+    public Dictionary<string, JsonArray> Learned { get; } = [];
+
     /// <summary>Só este host aceita a chave (os outros respondem como data center errado).</summary>
     public string Host { get; set; } = "openapi.tuyaus.com";
 
@@ -75,6 +81,12 @@ internal sealed class FakeTuya : HttpMessageHandler
             var hub = parts[2];
             if (parts.Length == 4 && parts[3] == "remotes")
                 return Json(Ok(Remotes.TryGetValue(hub, out var list) ? list.DeepClone() : new JsonArray()));
+            if (path.EndsWith("/keys", StringComparison.Ordinal))
+                return Json(Keys.TryGetValue(parts[4], out var keys) ? Ok(keys.DeepClone()) : Fail(2008, "no keys"));
+            if (request.Method == HttpMethod.Get && path.EndsWith("/learning-codes", StringComparison.Ordinal))
+                return Json(Ok(Learned.TryGetValue(parts[4], out var learned) ? learned.DeepClone() : new JsonArray()));
+            if (request.Method == HttpMethod.Post && (path.EndsWith("/raw/command", StringComparison.Ordinal) || path.EndsWith("/learning-codes", StringComparison.Ordinal)))
+                return Json(Ok(JsonValue.Create(true)));
             if (path.EndsWith("/ac/status", StringComparison.Ordinal))
                 return Json(AcStatus.TryGetValue(parts[4], out var st) ? Ok(st.DeepClone()) : Fail(2008, "no status"));
             if (request.Method == HttpMethod.Post)

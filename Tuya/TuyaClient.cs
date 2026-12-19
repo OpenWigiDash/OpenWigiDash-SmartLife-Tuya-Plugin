@@ -164,6 +164,41 @@ public sealed class TuyaClient : IDisposable
             $"/v2.0/infrareds/{Uri.EscapeDataString(hubId)}/air-conditioners/{Uri.EscapeDataString(remoteId)}/command", body, cancellationToken);
     }
 
+    /// <summary>As teclas padrão de um controle (TV, ventilador, ar...).</summary>
+    public async Task<IrKeys> GetRemoteKeysAsync(string hubId, string remoteId, CancellationToken cancellationToken)
+    {
+        var result = await SendAsync(HttpMethod.Get,
+            $"/v2.0/infrareds/{Uri.EscapeDataString(hubId)}/remotes/{Uri.EscapeDataString(remoteId)}/keys", null, cancellationToken).ConfigureAwait(false);
+        var keys = result.ValueKind == JsonValueKind.Object && result.TryGetProperty("key_list", out var list) && list.ValueKind == JsonValueKind.Array
+            ? list.EnumerateArray().Select(IrKey.ParseStandard).OfType<IrKey>().ToList()
+            : [];
+        return new IrKeys((int)(Json.Num(result, "category_id") ?? 0), keys);
+    }
+
+    /// <summary>As teclas aprendidas no app (controle DIY).</summary>
+    public async Task<IReadOnlyList<IrKey>> GetLearningCodesAsync(string hubId, string remoteId, CancellationToken cancellationToken)
+    {
+        var result = await SendAsync(HttpMethod.Get,
+            $"/v2.0/infrareds/{Uri.EscapeDataString(hubId)}/remotes/{Uri.EscapeDataString(remoteId)}/learning-codes", null, cancellationToken).ConfigureAwait(false);
+        var list = result.ValueKind == JsonValueKind.Array ? result
+            : result.ValueKind == JsonValueKind.Object && result.TryGetProperty("list", out var inner) ? inner : default;
+        return list.ValueKind == JsonValueKind.Array ? [.. list.EnumerateArray().Select(IrKey.ParseLearned).OfType<IrKey>()] : [];
+    }
+
+    /// <summary>Aperta uma tecla do controle: a padrão pela categoria e tecla, a aprendida pelo código.</summary>
+    public Task SendIrKeyAsync(string hubId, string remoteId, int categoryId, IrKey key, CancellationToken cancellationToken)
+    {
+        var path = $"/v2.0/infrareds/{Uri.EscapeDataString(hubId)}/remotes/{Uri.EscapeDataString(remoteId)}";
+        if (key.Code is { } code)
+            return SendAsync(HttpMethod.Post, path + "/learning-codes", new JsonObject { ["code"] = code }, cancellationToken);
+        var body = new JsonObject { ["category_id"] = categoryId };
+        if (key.KeyId is { } id)
+            body["key_id"] = id;
+        if (key.Key is { } name)
+            body["key"] = name;
+        return SendAsync(HttpMethod.Post, path + "/raw/command", body, cancellationToken);
+    }
+
     // ------------------------------------------------------------------ chamada assinada
 
     /// <summary>Chama a API e devolve o <c>result</c>; erro da Tuya vira <see cref="TuyaApiException"/>.</summary>

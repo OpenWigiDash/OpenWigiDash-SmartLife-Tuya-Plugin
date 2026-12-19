@@ -11,7 +11,7 @@ dispositivos do **Smart Life** (e do Tuya Smart) no WigiDash, pela Tuya Cloud AP
 | **Tomada ou interruptor** | Mini, Small, Wide | Toque liga e desliga. Em filtro de linha ou tomada com USB, escolha a saída. |
 | **Temperatura e umidade** | Small, Wide | Temperatura, umidade e bateria do sensor. Tocar relê na hora. |
 | **Ar-condicionado (IR)** | Mini, Small, Wide, Large | Pelo hub de infravermelho: toque liga e desliga, arrastar para cima ou para baixo muda a temperatura (`+` e `−` no Wide e no Large), para os lados troca o modo e segurar troca a ventilação. Infravermelho não tem volta: o tile mostra o último comando mandado. |
-| **Comando** | Mini, Small, Wide | Botão livre: escolha o dispositivo, o comando (data point) e o valor. Sem valor, um comando de liga/desliga alterna. |
+| **Comando** | Mini, Small, Wide | Botão livre: escolha o dispositivo, o comando (data point) e o valor. Sem valor, um comando de liga/desliga alterna. Nos controles de infravermelho (TV, ventilador, ar, DIY), escolha a tecla: as do controle ou as aprendidas no app. |
 
 A fechadura não aparece em nenhum widget de propósito: abrir a porta continua só no app, com a confirmação dele.
 

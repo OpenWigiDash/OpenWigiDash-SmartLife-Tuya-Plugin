@@ -255,4 +255,41 @@ public sealed class WidgetTests : IDisposable
         var registered = typeof(SlWidgetBase).Assembly.GetCustomAttributes(typeof(OpenWigiWidgetAttribute), false).Length;
         Assert.Equal(widgets.Length, registered);
     }
+
+    [Fact]
+    public async Task Command_presses_keys_of_infrared_remotes()
+    {
+        _tuya.Devices.Add(FakeTuya.Device("tv1", "Televisão Bella", "infrared_tv", online: false));
+        _tuya.Devices.Add(FakeTuya.Device("diy1", "Ventilador Teto Bella", "qt", online: false));
+        _tuya.Remotes["h1"] = new JsonArray(
+            new JsonObject { ["remote_id"] = "tv1", ["remote_name"] = "Televisão Bella", ["category_id"] = 2 },
+            new JsonObject { ["remote_id"] = "diy1", ["remote_name"] = "Ventilador Teto Bella", ["category_id"] = 999 });
+        _tuya.Keys["tv1"] = JsonNode.Parse("""{"category_id":2,"key_list":[{"key":"Power","key_id":1,"key_name":"Liga/desliga","standard_key":true}]}""")!.AsObject();
+        _tuya.Learned["diy1"] = JsonNode.Parse("""[{"id":7,"key_name":"Velocidade 1","code":"ABCD"}]""")!.AsArray();
+        await _hub.PollAsync(CancellationToken.None);
+
+        // TV: tecla padrão. O controle aparece mesmo "offline" na lista (quem fica offline é o hub).
+        var tv = await Create<CommandInstance>(new CommandWidget(), WidgetSize.Small, ("device", "tv1"));
+        Assert.True(tv.IsInfrared);
+        var remote = await _hub.FindRemoteAsync("tv1");
+        var keys = await _hub.ListIrKeysAsync(remote!.HubId, "tv1");
+        await tv.SetIrAsync(remote.HubId, keys.CategoryId, keys.Keys[0], null, SlIcon.Power);
+        Assert.Equal("Liga/desliga", tv.CurrentVisual().Big);
+        await tv.OnTouchAsync(Tap(), CancellationToken.None);
+        await tv.Idle;
+        var call = _tuya.Commands.Last();
+        Assert.Equal("/v2.0/infrareds/h1/remotes/tv1/raw/command", call.PathAndQuery);
+        Assert.Equal("""{"category_id":2,"key_id":1,"key":"Power"}""", call.Body);
+
+        // DIY: sem teclas padrão, usa as aprendidas.
+        var fan = await Create<CommandInstance>(new CommandWidget(), WidgetSize.Small, ("device", "diy1"));
+        var learned = await _hub.ListIrKeysAsync("h1", "diy1");
+        Assert.Equal("Velocidade 1", Assert.Single(learned.Keys).Name);
+        await fan.SetIrAsync("h1", learned.CategoryId, learned.Keys[0], "Vel. 1", SlIcon.Fan);
+        await fan.OnTouchAsync(Tap(), CancellationToken.None);
+        await fan.Idle;
+        call = _tuya.Commands.Last();
+        Assert.Equal("/v2.0/infrareds/h1/remotes/diy1/learning-codes", call.PathAndQuery);
+        Assert.Equal("""{"code":"ABCD"}""", call.Body);
+    }
 }

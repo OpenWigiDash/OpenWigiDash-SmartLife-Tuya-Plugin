@@ -442,6 +442,37 @@ public sealed class TuyaHub : IAsyncDisposable
         return remotes;
     }
 
+    /// <summary>O controle de infravermelho com este id (e o hub dele), ou <c>null</c>.</summary>
+    public async Task<IrRemote?> FindRemoteAsync(string remoteId, CancellationToken cancellationToken = default) =>
+        (await ListRemotesAsync(cancellationToken).ConfigureAwait(false)).FirstOrDefault(r => r.RemoteId == remoteId);
+
+    /// <summary>
+    /// As teclas de um controle: as padrão; se ele não tiver (DIY, categoria 999), as aprendidas no app.
+    /// </summary>
+    public async Task<IrKeys> ListIrKeysAsync(string hubId, string remoteId, CancellationToken cancellationToken = default)
+    {
+        var client = _client ?? throw new InvalidOperationException("Configure a chave da Tuya na página do plugin.");
+        IrKeys standard;
+        try
+        {
+            standard = await client.GetRemoteKeysAsync(hubId, remoteId, cancellationToken).ConfigureAwait(false);
+        }
+        catch (TuyaApiException ex) when (ex.Code is not (TuyaErrors.ApiNotAuthorized or TuyaErrors.NoPermission or TuyaErrors.TrialExpired))
+        {
+            standard = new IrKeys(999, []);
+        }
+        if (standard.Keys.Count > 0)
+            return standard;
+        var learned = await client.GetLearningCodesAsync(hubId, remoteId, cancellationToken).ConfigureAwait(false);
+        return new IrKeys(standard.CategoryId == 0 ? 999 : standard.CategoryId, learned);
+    }
+
+    public Task SendIrKeyAsync(string hubId, string remoteId, int categoryId, IrKey key, CancellationToken cancellationToken = default)
+    {
+        var client = _client ?? throw new InvalidOperationException("Configure a chave da Tuya na página do plugin.");
+        return client.SendIrKeyAsync(hubId, remoteId, categoryId, key, cancellationToken);
+    }
+
     // ------------------------------------------------------------------ conta
 
     private void OnAccountSaved()

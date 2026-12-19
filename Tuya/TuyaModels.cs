@@ -32,6 +32,10 @@ public static class TuyaCategory
     public static bool IsLight(string? category) => category is Light or CeilingLight or StripLight;
 
     public static bool IsLock(string? category) => category is Lock or "jtmspro" or "videolock";
+
+    /// <summary>Controle virtual de infravermelho (ar, TV, ventilador, DIY): vive num hub e não tem data points.</summary>
+    public static bool IsInfraredRemote(string? category) =>
+        category is not null && (category.StartsWith("infrared_", StringComparison.Ordinal) || category == "qt");
 }
 
 /// <summary>Um data point a mandar: código e valor (JSON).</summary>
@@ -171,6 +175,33 @@ public sealed record IrRemote(string HubId, string RemoteId, string Name, int Ca
         return new IrRemote(hubId, id, Json.Str(e, "remote_name") ?? id, (int)(Json.Num(e, "category_id") ?? 0), Json.Str(e, "brand_name"));
     }
 }
+
+/// <summary>Uma tecla de um controle de infravermelho: a padrão da Tuya (<c>KeyId</c>/<c>Key</c>) ou uma aprendida no app (<c>Code</c>).</summary>
+public sealed record IrKey(string Name, string? Key, int? KeyId, string? Code)
+{
+    public bool IsLearned => Code is not null;
+
+    internal static IrKey? ParseStandard(JsonElement e)
+    {
+        var key = Json.Str(e, "key");
+        var id = Json.Num(e, "key_id");
+        if (key is null && id is null)
+            return null;
+        return new IrKey(Json.Str(e, "key_name") ?? key ?? $"Tecla {id}", key, id is { } n ? (int)n : null, null);
+    }
+
+    internal static IrKey? ParseLearned(JsonElement e)
+    {
+        var code = Json.Str(e, "code");
+        if (string.IsNullOrEmpty(code))
+            return null;
+        var name = Json.Str(e, "key_name") ?? Json.Str(e, "name") ?? Json.Str(e, "key") ?? Json.Str(e, "id") ?? "Tecla";
+        return new IrKey(name, null, null, code);
+    }
+}
+
+/// <summary>As teclas de um controle e a categoria dele no IR da Tuya (5 = ar, 2 = TV, 999 = DIY).</summary>
+public sealed record IrKeys(int CategoryId, IReadOnlyList<IrKey> Keys);
 
 /// <summary>
 /// O ar-condicionado por infravermelho: o último comando mandado. <c>Mode</c>: 0 frio, 1 quente, 2 automático,

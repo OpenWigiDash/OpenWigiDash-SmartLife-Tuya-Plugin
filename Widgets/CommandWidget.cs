@@ -16,7 +16,8 @@ public sealed class CommandWidget : SlWidgetBase
     public override WidgetManifest Manifest { get; } = CreateManifest(
         new Guid("f17b3e85-4c9a-4d02-8b6e-91a0c5d7e2f4"), "Smart Life: Comando",
         "Botão para qualquer dispositivo do Smart Life: escolha o comando e o valor (ex.: modo de cena, timer, " +
-        "trava de criança). Sem valor, um comando de liga/desliga alterna.",
+        "trava de criança). Sem valor, um comando de liga/desliga alterna. Nos controles de infravermelho (TV, " +
+        "ventilador, ar, DIY), escolha a tecla.",
         WidgetSize.Mini, WidgetSize.Small, WidgetSize.Wide);
 
     protected override (SlIcon Icon, string Label) Catalog => (SlIcon.Bolt, "Comando");
@@ -30,6 +31,9 @@ public sealed class CommandInstance(IWidgetContext context) : SlTileInstance(con
     internal const string ValueKey = "value";
     internal const string LabelKey = "label";
     internal const string IconKey = "icon";
+    internal const string IrHubKey = "irhub";
+    internal const string IrCategoryKey = "ircat";
+    internal const string IrKeyKey = "irkey";
 
     /// <summary>Os ícones que a pessoa pode escolher para o botão.</summary>
     public static IReadOnlyList<(SlIcon Icon, string Name)> Icons { get; } =
@@ -62,6 +66,17 @@ public sealed class CommandInstance(IWidgetContext context) : SlTileInstance(con
 
     public SlIcon ButtonIcon { get; private set; } = SlIcon.Bolt;
 
+    /// <summary>Hub do controle de infravermelho escolhido (só nos controles de IR).</summary>
+    public string? IrHub { get; private set; }
+
+    public int IrCategory { get; private set; }
+
+    /// <summary>A tecla do controle de infravermelho que o botão aperta.</summary>
+    public IrKey? IrButton { get; private set; }
+
+    /// <summary>O dispositivo escolhido é um controle de infravermelho (escolhe tecla, não data point).</summary>
+    public bool IsInfrared => Device is { } d && TuyaCategory.IsInfraredRemote(d.Category);
+
     protected override async ValueTask LoadSettingsAsync(CancellationToken cancellationToken)
     {
         Code = await Context.Settings.GetAsync(CodeKey, cancellationToken).ConfigureAwait(false);
@@ -69,6 +84,41 @@ public sealed class CommandInstance(IWidgetContext context) : SlTileInstance(con
         Label = await Context.Settings.GetAsync(LabelKey, cancellationToken).ConfigureAwait(false);
         if (Enum.TryParse<SlIcon>(await Context.Settings.GetAsync(IconKey, cancellationToken).ConfigureAwait(false), out var icon))
             ButtonIcon = icon;
+        IrHub = await Context.Settings.GetAsync(IrHubKey, cancellationToken).ConfigureAwait(false);
+        IrCategory = int.TryParse(await Context.Settings.GetAsync(IrCategoryKey, cancellationToken).ConfigureAwait(false), out var category) ? category : 0;
+        IrButton = await Context.Settings.GetJsonAsync<IrKey?>(IrKeyKey, null, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>A pessoa escolheu a tecla do controle de infravermelho.</summary>
+    public async Task SetIrAsync(string hubId, int categoryId, IrKey? key, string? label, SlIcon icon)
+    {
+        IrHub = hubId;
+        IrCategory = categoryId;
+        IrButton = key;
+        Code = null;
+        Value = null;
+        Label = string.IsNullOrWhiteSpace(label) ? null : label.Trim();
+        ButtonIcon = icon;
+        await SaveAsync(CodeKey, null).ConfigureAwait(false);
+        await SaveAsync(ValueKey, null).ConfigureAwait(false);
+        await SaveAsync(IrHubKey, hubId).ConfigureAwait(false);
+        await SaveAsync(IrCategoryKey, categoryId.ToString(System.Globalization.CultureInfo.InvariantCulture)).ConfigureAwait(false);
+        if (key is null)
+            await SaveAsync(IrKeyKey, null).ConfigureAwait(false);
+        else
+            await Context.Settings.SetJsonAsync(IrKeyKey, key).ConfigureAwait(false);
+        await SaveAsync(LabelKey, Label).ConfigureAwait(false);
+        await SaveAsync(IconKey, icon.ToString()).ConfigureAwait(false);
+    }
+
+    protected override void OnDeviceChanged()
+    {
+        // Outro dispositivo: o comando ou a tecla do anterior não vale mais.
+        IrButton = null;
+        IrHub = null;
+        Code = null;
+        _ = SaveAsync(IrKeyKey, null);
+        _ = SaveAsync(CodeKey, null);
     }
 
     /// <summary>Os comandos que o dispositivo aceita (da especificação), ou os do estado se ela não veio.</summary>
@@ -105,7 +155,17 @@ public sealed class CommandInstance(IWidgetContext context) : SlTileInstance(con
         }
     }
 
-    protected override TileVisual GetVisual() => Visual(Device!, Code, Value, Label, ButtonIcon);
+    protected override TileVisual GetVisual() => IsInfrared
+        ? InfraredVisual(Device!, IrButton, Label, ButtonIcon)
+        : Visual(Device!, Code, Value, Label, ButtonIcon);
+
+    internal static TileVisual InfraredVisual(TuyaDevice d, IrKey? key, string? label, SlIcon icon)
+    {
+        var title = label ?? key?.Name ?? "Tecla";
+        return key is null
+            ? new TileVisual(icon) { Caption = d.Name, Big = title, BigDim = true, Detail = "Escolha a tecla", MiniText = title }
+            : new TileVisual(icon) { Caption = d.Name, Big = title, MiniText = title, Detail = "Toque para mandar" };
+    }
 
     internal static TileVisual Visual(TuyaDevice d, string? code, string? value, string? label, SlIcon icon)
     {
@@ -151,9 +211,23 @@ public sealed class CommandInstance(IWidgetContext context) : SlTileInstance(con
 
     protected override async Task OnReadyTouchAsync(TouchEvent touch, CancellationToken cancellationToken)
     {
-        if (touch.Kind != TouchKind.Tap || Code is not { } code)
+        if (touch.Kind != TouchKind.Tap)
             return;
         var d = Device!;
+        if (IsInfrared)
+        {
+            if (IrButton is not { } key || IrHub is not { } hub)
+            {
+                Flash("Escolha a tecla", ok: false);
+                return;
+            }
+            Flash("Enviando…");
+            await Hub.SendIrKeyAsync(hub, d.Id, IrCategory, key, cancellationToken).ConfigureAwait(false);
+            Flash("Enviado");
+            return;
+        }
+        if (Code is not { } code)
+            return;
         JsonNode? value;
         if (Value is null)
         {
