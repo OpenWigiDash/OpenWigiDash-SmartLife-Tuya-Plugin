@@ -40,6 +40,10 @@
         </MudSelect>
     }
 
+    <MudTextField T="string" Value="@Instance.Title" ValueChanged="Instance.SetTitleAsync" Label="Título no tile"
+                  Variant="Variant.Outlined" Style="min-width:280px" Clearable="true" MaxLength="40"
+                  Placeholder="@(Instance.Device?.Name)" HelperText="Vazio = o nome do dispositivo no app." />
+
     @if (Instance.OptionsComponent is { } options)
     {
         <DynamicComponent Type="options" Parameters="@(new Dictionary<string, object?> { ["Instance"] = Instance })" />

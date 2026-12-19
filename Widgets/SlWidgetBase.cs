@@ -70,6 +70,9 @@ public abstract class SlTileInstance : IWidgetInstance
     /// <summary>Chave do dispositivo escolhido nas configurações da instância.</summary>
     internal const string DeviceKey = "device";
 
+    /// <summary>Chave do título escolhido para o tile (no lugar do nome do dispositivo).</summary>
+    internal const string TitleKey = "title";
+
     private readonly CancellationTokenSource _stop = new();
     private IDisposable? _lease;
     private double? _press;
@@ -91,6 +94,15 @@ public abstract class SlTileInstance : IWidgetInstance
     protected IWidgetContext Context { get; }
 
     public string? DeviceId { get; private set; }
+
+    /// <summary>Título do tile escolhido pela pessoa; <c>null</c> = o nome do dispositivo no app.</summary>
+    public string? Title { get; private set; }
+
+    public async Task SetTitleAsync(string? title)
+    {
+        Title = string.IsNullOrWhiteSpace(title) ? null : title.Trim();
+        await SaveAsync(TitleKey, Title).ConfigureAwait(false);
+    }
 
     /// <summary>O dispositivo escolhido, com o último estado lido.</summary>
     public TuyaDevice? Device => Hub.Find(DeviceId);
@@ -131,6 +143,7 @@ public abstract class SlTileInstance : IWidgetInstance
     internal async ValueTask LoadAsync(CancellationToken cancellationToken)
     {
         DeviceId = await Context.Settings.GetAsync(DeviceKey, cancellationToken).ConfigureAwait(false);
+        Title = await Context.Settings.GetAsync(TitleKey, cancellationToken).ConfigureAwait(false);
         await LoadSettingsAsync(cancellationToken).ConfigureAwait(false);
     }
 
@@ -210,6 +223,16 @@ public abstract class SlTileInstance : IWidgetInstance
                     ? visual with { Detail = feedback.Text, Level = null }
                     : visual with { Accent = TilePalette.Error, Detail = feedback.Text, Level = null };
             }
+        }
+        if (Title is { } title)
+        {
+            // O título vai no lugar do nome do dispositivo: no rótulo de cima e, no Mini, no texto embaixo do ícone.
+            var name = Device?.Name;
+            visual = visual with
+            {
+                Caption = visual.Caption is null ? null : title,
+                MiniText = visual.MiniText is { } mini && (mini == name || mini == visual.Caption) ? title : visual.MiniText,
+            };
         }
         return _press is { } press ? visual with { Press = press } : visual;
     }

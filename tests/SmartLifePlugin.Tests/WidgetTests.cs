@@ -316,4 +316,21 @@ public sealed class WidgetTests : IDisposable
         await ac.Idle;
         Assert.Equal("""{"power":1,"mode":3,"temp":24,"wind":2}""", _tuya.Commands.Last().Body);
     }
+
+    [Fact]
+    public async Task Title_replaces_the_device_name()
+    {
+        var sensor = await Create<SensorInstance>(new SensorWidget(), WidgetSize.Small, ("device", "s1"));
+        Assert.Equal("Temperatura Quarto", sensor.CurrentVisual().Caption);
+
+        await sensor.SetTitleAsync("  Quarto  ");
+        Assert.Equal("Quarto", sensor.CurrentVisual().Caption);
+
+        // Duplicado ou recriado, o título continua (fica nas configurações da instância).
+        var again = await Create<SensorInstance>(new SensorWidget(), WidgetSize.Small, ("device", "s1"), ("title", "Quarto"));
+        Assert.Equal("Quarto", again.CurrentVisual().Caption);
+
+        await sensor.SetTitleAsync("");
+        Assert.Equal("Temperatura Quarto", sensor.CurrentVisual().Caption);
+    }
 }
