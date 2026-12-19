@@ -1,0 +1,69 @@
+@* Ar por infravermelho: escolhe o controle virtual (o hub de IR e o ar cadastrado nele no app). *@
+<MudStack Spacing="2">
+    @if (_remotes is null)
+    {
+        <MudProgressLinear Indeterminate="true" />
+        <MudText Typo="Typo.caption">Procurando os controles nos hubs de infravermelho…</MudText>
+    }
+    else if (_remotes.Count == 0)
+    {
+        <MudAlert Severity="Severity.Warning" Dense="true" Variant="Variant.Outlined">
+            @(_error ?? "Nenhum ar-condicionado nos hubs de infravermelho da conta. Cadastre o controle do ar no app Smart Life, no hub de IR.")
+        </MudAlert>
+        <div><MudButton Variant="Variant.Outlined" Size="Size.Small" OnClick="LoadAsync">Procurar de novo</MudButton></div>
+    }
+    else
+    {
+        <MudSelect T="string" Value="@Instance.DeviceId" ValueChanged="Choose" Label="Ar-condicionado" Variant="Variant.Outlined" Style="min-width:280px"
+                   HelperText="Os controles de ar cadastrados nos hubs de infravermelho.">
+            @foreach (var remote in _remotes)
+            {
+                <MudSelectItem Value="@remote.RemoteId">@Label(remote)</MudSelectItem>
+            }
+        </MudSelect>
+    }
+    <MudText Typo="Typo.caption">
+        Infravermelho só vai, não volta: o tile mostra o último comando mandado (por aqui ou pelo app), não o que o ar
+        está fazendo de verdade. Se alguém usar o controle remoto de mão, o tile não fica sabendo.
+    </MudText>
+</MudStack>
+
+@code {
+    [Parameter, EditorRequired] public AcInstance Instance { get; set; } = default!;
+
+    private IReadOnlyList<IrRemote>? _remotes;
+    private string? _error;
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        _remotes = null;
+        _error = null;
+        try
+        {
+            var all = await Instance.Hub.ListRemotesAsync();
+            // Os que o IR diz que são ar, mais os que a lista de dispositivos chama de infrared_ac.
+            var acIds = Instance.Hub.Devices.Where(d => d.Category == TuyaCategory.InfraredAc).Select(d => d.Id).ToHashSet();
+            _remotes = [.. all.Where(r => r.IsAirConditioner || acIds.Contains(r.RemoteId)).OrderBy(r => r.Name, StringComparer.CurrentCultureIgnoreCase)];
+        }
+        catch (TuyaApiException ex)
+        {
+            _remotes = [];
+            _error = ex.Hint;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or InvalidOperationException)
+        {
+            _remotes = [];
+            _error = ex is InvalidOperationException ? ex.Message : "Sem resposta da Tuya.";
+        }
+    }
+
+    private string Label(IrRemote remote)
+    {
+        var hub = Instance.Hub.Find(remote.HubId)?.Name;
+        return hub is null ? remote.Name : $"{remote.Name} ({hub})";
+    }
+
+    private Task Choose(string remoteId) => Instance.SetRemoteAsync(_remotes?.FirstOrDefault(r => r.RemoteId == remoteId));
+}

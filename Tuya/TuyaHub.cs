@@ -1,0 +1,439 @@
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace OpenWigiDash.SmartLifePlugin.Tuya;
+
+/// <summary>Em que pé está a conversa com a Tuya.</summary>
+public enum TuyaHubState
+{
+    /// <summary>Falta a chave do projeto na página do plugin.</summary>
+    NotConfigured,
+    Connecting,
+    Ready,
+    /// <summary>A Tuya recusou ou a rede caiu: ver <see cref="TuyaHub.ErrorText"/>.</summary>
+    Error,
+}
+
+/// <summary>
+/// A conexão com a Tuya Cloud de todos os widgets do plugin (uma só, porque a chave é do plugin). Lê a lista de
+/// dispositivos com o estado de todos numa chamada, de tempos em tempos, enquanto algum widget está acordado na tela;
+/// depois de um comando, lê de novo logo em seguida. O ar por infravermelho tem estado à parte (o último comando).
+/// </summary>
+public sealed class TuyaHub : IAsyncDisposable
+{
+    /// <summary>De quanto em quanto tempo relê os dispositivos. A cota da Tuya é por chamada: não vale ler mais rápido.</summary>
+    internal static TimeSpan PollInterval { get; set; } = TimeSpan.FromSeconds(15);
+
+    /// <summary>Depois de um comando, quanto esperar para ler o estado confirmado.</summary>
+    internal static TimeSpan ConfirmDelay { get; set; } = TimeSpan.FromSeconds(1.5);
+
+    /// <summary>O ar muda pouco (só pelo app ou por outro widget): relê a cada tantas voltas da lista.</summary>
+    private const int AcEvery = 4;
+
+    private static readonly TimeSpan RemotesFor = TimeSpan.FromMinutes(10);
+
+    private static TuyaHub? _shared;
+
+    private readonly Lock _lock = new();
+    private readonly TuyaAccountStore _store;
+    private readonly Func<TuyaAccount, TuyaClient> _clientFactory;
+    private readonly TimeProvider _time;
+    private readonly Dictionary<string, TuyaSpecification> _specs = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, AcState> _ac = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, int> _watchedAc = new(StringComparer.Ordinal);
+    private IReadOnlyList<TuyaDevice> _devices = [];
+    private (IReadOnlyList<IrRemote> List, DateTimeOffset At)? _remotes;
+    private TuyaClient? _client;
+    private int _leases;
+    private CancellationTokenSource? _loop;
+    private TaskCompletionSource _wake = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private int _round;
+
+    public TuyaHub(TuyaAccountStore store, Func<TuyaAccount, TuyaClient>? clientFactory = null, TimeProvider? time = null)
+    {
+        _store = store;
+        _clientFactory = clientFactory ?? (account => new TuyaClient(account));
+        _time = time ?? TimeProvider.System;
+        _store.Saved += OnAccountSaved;
+        ResetClient();
+    }
+
+    /// <summary>A conexão de todos os widgets (os testes trocam por uma ligada a uma Tuya simulada).</summary>
+    public static TuyaHub Shared
+    {
+        get => _shared ??= new TuyaHub(TuyaAccountStore.Default);
+        internal set => _shared = value;
+    }
+
+    public static ILogger Logger { get; set; } = NullLogger.Instance;
+
+    public TuyaHubState State { get; private set; } = TuyaHubState.NotConfigured;
+
+    /// <summary>Código da Tuya do último erro (0 = rede ou outro).</summary>
+    public int ErrorCode { get; private set; }
+
+    /// <summary>O que deu errado, em português, com o caminho para resolver.</summary>
+    public string? ErrorText { get; private set; }
+
+    /// <summary>Quando a lista foi lida pela última vez.</summary>
+    public DateTimeOffset? UpdatedAt { get; private set; }
+
+    public TuyaAccountStore Store => _store;
+
+    /// <summary>O data center em uso (o descoberto, quando a conta está em Automático).</summary>
+    public TuyaDataCenter? DataCenter => _client?.DataCenter;
+
+    public IReadOnlyList<TuyaDevice> Devices => _devices;
+
+    /// <summary>Algo mudou: estado da conexão, dispositivos, ar.</summary>
+    public event Action? Changed;
+
+    public TuyaDevice? Find(string? id) => id is null ? null : _devices.FirstOrDefault(d => d.Id == id);
+
+    public TuyaSpecification Specification(string deviceId)
+    {
+        lock (_lock)
+            return _specs.GetValueOrDefault(deviceId) ?? TuyaSpecification.Empty;
+    }
+
+    public AcState? Ac(string remoteId)
+    {
+        lock (_lock)
+            return _ac.GetValueOrDefault(remoteId);
+    }
+
+    // ------------------------------------------------------------------ quem está olhando
+
+    /// <summary>Um widget acordado na tela (ou a página do plugin aberta): enquanto houver um, a lista é relida.</summary>
+    public IDisposable Acquire()
+    {
+        lock (_lock)
+        {
+            _leases++;
+            if (_leases == 1)
+                StartLoop();
+        }
+        return new Lease(this);
+    }
+
+    /// <summary>O widget do ar quer o estado deste controle.</summary>
+    public IDisposable WatchAc(string hubId, string remoteId)
+    {
+        var key = hubId + "/" + remoteId;
+        lock (_lock)
+            _watchedAc[key] = _watchedAc.GetValueOrDefault(key) + 1;
+        _ = RefreshAcAsync(hubId, remoteId);
+        return new AcLease(this, key);
+    }
+
+    private void Release()
+    {
+        lock (_lock)
+        {
+            _leases--;
+            if (_leases == 0)
+            {
+                _loop?.Cancel();
+                _loop = null;
+            }
+        }
+    }
+
+    private void StartLoop()
+    {
+        _loop = new CancellationTokenSource();
+        _ = LoopAsync(_loop.Token);
+    }
+
+    /// <summary>Relê já (ex.: a pessoa salvou a chave ou tocou em "Testar").</summary>
+    public void RefreshNow() => _wake.TrySetResult();
+
+    private async Task LoopAsync(CancellationToken token)
+    {
+        try
+        {
+            while (!token.IsCancellationRequested)
+            {
+                await PollAsync(token).ConfigureAwait(false);
+                var wake = _wake.Task;
+                await Task.WhenAny(wake, Task.Delay(PollInterval, _time, token)).ConfigureAwait(false);
+                if (wake.IsCompleted)
+                    _wake = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
+    /// <summary>Uma volta: a lista de dispositivos e, de vez em quando, o ar.</summary>
+    internal async Task PollAsync(CancellationToken token)
+    {
+        var client = _client;
+        if (client is null)
+        {
+            SetState(TuyaHubState.NotConfigured);
+            return;
+        }
+        if (State != TuyaHubState.Ready)
+            SetState(TuyaHubState.Connecting);
+        try
+        {
+            var devices = await client.ListDevicesAsync(token).ConfigureAwait(false);
+            if (!ReferenceEquals(client, _client))
+                return; // a chave mudou no meio
+            _devices = devices;
+            UpdatedAt = _time.GetUtcNow();
+            ErrorCode = 0;
+            ErrorText = null;
+            SetState(TuyaHubState.Ready);
+            await LoadSpecsAsync(client, devices, token).ConfigureAwait(false);
+            if (_round++ % AcEvery == 0)
+            {
+                string[] watched;
+                lock (_lock)
+                    watched = [.. _watchedAc.Keys];
+                foreach (var key in watched)
+                {
+                    var parts = key.Split('/', 2);
+                    await RefreshAcAsync(parts[0], parts[1], token).ConfigureAwait(false);
+                }
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !token.IsCancellationRequested)
+        {
+            Fail(ex);
+        }
+    }
+
+    private void Fail(Exception ex)
+    {
+        (ErrorCode, ErrorText) = ex switch
+        {
+            TuyaApiException api => (api.Code, api.Hint),
+            HttpRequestException or TaskCanceledException => (0, "Sem resposta da Tuya. Confira a internet deste PC."),
+            _ => (0, ex.Message),
+        };
+        Logger.LogInformation("Tuya: {Error}", ex.Message);
+        SetState(TuyaHubState.Error);
+    }
+
+    /// <summary>A especificação de cada dispositivo, uma vez (faixa do brilho, escala da temperatura).</summary>
+    private async Task LoadSpecsAsync(TuyaClient client, IReadOnlyList<TuyaDevice> devices, CancellationToken token)
+    {
+        foreach (var device in devices)
+        {
+            if (device.Category is TuyaCategory.InfraredHub or TuyaCategory.InfraredAc || TuyaCategory.IsLock(device.Category))
+                continue;
+            lock (_lock)
+            {
+                if (_specs.ContainsKey(device.Id))
+                    continue;
+            }
+            try
+            {
+                var spec = await client.GetSpecificationAsync(device.Id, token).ConfigureAwait(false);
+                lock (_lock)
+                    _specs[device.Id] = spec;
+                Changed?.Invoke();
+            }
+            catch (TuyaApiException ex)
+            {
+                Logger.LogDebug("Tuya: sem especificação de {Device}: {Error}", device.Name, ex.Message);
+                lock (_lock)
+                    _specs[device.Id] = TuyaSpecification.Empty;
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ comandos
+
+    /// <summary>
+    /// Manda os comandos. O tile já mostra o estado esperado; a lista é relida logo depois para confirmar (ou
+    /// desfazer, se o dispositivo não obedeceu).
+    /// </summary>
+    public async Task SendAsync(string deviceId, IReadOnlyList<TuyaCommand> commands, CancellationToken cancellationToken = default)
+    {
+        var client = _client ?? throw new InvalidOperationException("Configure a chave da Tuya na página do plugin.");
+        var before = _devices;
+        _devices = [.. before.Select(d => d.Id == deviceId ? d.With(commands) : d)];
+        Changed?.Invoke();
+        try
+        {
+            await client.SendCommandsAsync(deviceId, commands, cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            _devices = before;
+            Changed?.Invoke();
+            throw;
+        }
+        _ = ConfirmSoonAsync();
+    }
+
+    private async Task ConfirmSoonAsync()
+    {
+        try
+        {
+            await Task.Delay(ConfirmDelay, _time).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+        RefreshNow();
+    }
+
+    /// <summary>Manda o estado ao ar: ligado vai inteiro (modo, temperatura, vento); desligado vai só o "power".</summary>
+    public async Task SendAcAsync(string hubId, string remoteId, AcState state, CancellationToken cancellationToken = default)
+    {
+        var client = _client ?? throw new InvalidOperationException("Configure a chave da Tuya na página do plugin.");
+        if (state.Power)
+            await client.SendAcSceneAsync(hubId, remoteId, state, cancellationToken).ConfigureAwait(false);
+        else
+            await client.SendAcCommandAsync(hubId, remoteId, "power", 0, cancellationToken).ConfigureAwait(false);
+        lock (_lock)
+            _ac[remoteId] = state;
+        Changed?.Invoke();
+    }
+
+    private async Task RefreshAcAsync(string hubId, string remoteId, CancellationToken token = default)
+    {
+        if (_client is not { } client)
+            return;
+        try
+        {
+            if (await client.GetAcStatusAsync(hubId, remoteId, token).ConfigureAwait(false) is { } state)
+            {
+                bool changed;
+                lock (_lock)
+                {
+                    changed = _ac.GetValueOrDefault(remoteId) != state;
+                    _ac[remoteId] = state;
+                }
+                if (changed)
+                    Changed?.Invoke();
+            }
+        }
+        catch (Exception ex) when (ex is TuyaApiException or HttpRequestException or TaskCanceledException && !token.IsCancellationRequested)
+        {
+            Logger.LogDebug("Tuya: não li o ar {Remote}: {Error}", remoteId, ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// Os controles de infravermelho de todos os hubs da conta (para a pessoa escolher o ar). Guarda por alguns
+    /// minutos: a lista só muda quando alguém cadastra um controle no app.
+    /// </summary>
+    public async Task<IReadOnlyList<IrRemote>> ListRemotesAsync(CancellationToken cancellationToken = default)
+    {
+        if (_remotes is { } cached && _time.GetUtcNow() - cached.At < RemotesFor && cached.List.Count > 0)
+            return cached.List;
+        var client = _client ?? throw new InvalidOperationException("Configure a chave da Tuya na página do plugin.");
+        if (_devices.Count == 0)
+            _devices = await client.ListDevicesAsync(cancellationToken).ConfigureAwait(false);
+        var remotes = new List<IrRemote>();
+        foreach (var hub in _devices.Where(d => d.Category == TuyaCategory.InfraredHub))
+        {
+            try
+            {
+                remotes.AddRange(await client.ListRemotesAsync(hub.Id, cancellationToken).ConfigureAwait(false));
+            }
+            catch (TuyaApiException ex)
+            {
+                Logger.LogDebug("Tuya: sem controles no hub {Hub}: {Error}", hub.Name, ex.Message);
+                if (ex.Code is TuyaErrors.ApiNotAuthorized or TuyaErrors.NoPermission or TuyaErrors.TrialExpired)
+                    throw;
+            }
+        }
+        _remotes = (remotes, _time.GetUtcNow());
+        return remotes;
+    }
+
+    // ------------------------------------------------------------------ conta
+
+    private void OnAccountSaved()
+    {
+        ResetClient();
+        RefreshNow();
+    }
+
+    private void ResetClient()
+    {
+        var account = _store.Load();
+        var old = _client;
+        _client = account is { IsComplete: true } ? _clientFactory(account) : null;
+        old?.Dispose();
+        _devices = [];
+        _remotes = null;
+        lock (_lock)
+        {
+            _specs.Clear();
+            _ac.Clear();
+        }
+        ErrorText = null;
+        ErrorCode = 0;
+        SetState(_client is null ? TuyaHubState.NotConfigured : TuyaHubState.Connecting, force: true);
+    }
+
+    /// <summary>
+    /// Testa uma chave antes de salvar: pega o token (descobrindo o data center) e conta os dispositivos. Devolve o
+    /// data center que respondeu.
+    /// </summary>
+    public async Task<(TuyaDataCenter? DataCenter, int Devices)> TestAsync(TuyaAccount account, CancellationToken cancellationToken = default)
+    {
+        using var client = _clientFactory(account);
+        var devices = await client.ListDevicesAsync(cancellationToken).ConfigureAwait(false);
+        return (client.DataCenter, devices.Count);
+    }
+
+    private void SetState(TuyaHubState state, bool force = false)
+    {
+        if (State == state && !force && state != TuyaHubState.Ready)
+            return;
+        State = state;
+        Changed?.Invoke();
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        _store.Saved -= OnAccountSaved;
+        lock (_lock)
+        {
+            _loop?.Cancel();
+            _loop = null;
+        }
+        _client?.Dispose();
+        return ValueTask.CompletedTask;
+    }
+
+    private sealed class Lease(TuyaHub hub) : IDisposable
+    {
+        private int _disposed;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) == 0)
+                hub.Release();
+        }
+    }
+
+    private sealed class AcLease(TuyaHub hub, string key) : IDisposable
+    {
+        private int _disposed;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+                return;
+            lock (hub._lock)
+            {
+                var left = hub._watchedAc.GetValueOrDefault(key) - 1;
+                if (left <= 0)
+                    hub._watchedAc.Remove(key);
+                else
+                    hub._watchedAc[key] = left;
+            }
+        }
+    }
+}

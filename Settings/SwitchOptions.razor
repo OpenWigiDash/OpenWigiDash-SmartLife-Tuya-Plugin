@@ -1,0 +1,15 @@
+@* Tomada ou interruptor com mais de uma saída (filtro de linha, USB): qual delas o tile liga e desliga. *@
+@if (Instance.Device is { } device && SwitchInstance.Channels(device) is { Count: > 1 } channels)
+{
+    <MudSelect T="string" Value="@(Instance.Code(device))" ValueChanged="Instance.SetChannelAsync" Label="Saída"
+               Variant="Variant.Outlined" Style="min-width:220px">
+        @foreach (var channel in channels)
+        {
+            <MudSelectItem Value="@channel">@SwitchInstance.ChannelName(channel)</MudSelectItem>
+        }
+    </MudSelect>
+}
+
+@code {
+    [Parameter, EditorRequired] public SwitchInstance Instance { get; set; } = default!;
+}

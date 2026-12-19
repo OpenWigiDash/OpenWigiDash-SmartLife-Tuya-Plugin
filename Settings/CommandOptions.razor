@@ -1,0 +1,59 @@
+@* Comando livre: qual data point, que valor, e o nome e ícone do botão. *@
+<MudStack Spacing="3">
+    @if (Instance.Device is { } device)
+    {
+        var codes = Instance.AvailableCodes(device);
+        <MudSelect T="string" @bind-Value="_code" Label="Comando" Variant="Variant.Outlined" Style="min-width:280px"
+                   HelperText="@CodeHelp(codes)">
+            @foreach (var point in codes)
+            {
+                <MudSelectItem Value="@point.Code">@(string.IsNullOrEmpty(point.Type) ? point.Code : $"{point.Code} ({point.Type})")</MudSelectItem>
+            }
+        </MudSelect>
+    }
+    <MudTextField T="string" @bind-Value="_value" Label="Valor" Variant="Variant.Outlined"
+                  HelperText='Em JSON: true, 30, "scene". Vazio num liga/desliga = alternar.' />
+    <MudTextField T="string" @bind-Value="_label" Label="Nome no botão" Variant="Variant.Outlined" HelperText="Vazio = o nome do comando." />
+    <MudSelect T="SlIcon" @bind-Value="_icon" Label="Ícone" Variant="Variant.Outlined" Style="min-width:220px">
+        @foreach (var (icon, name) in CommandInstance.Icons)
+        {
+            <MudSelectItem Value="@icon">@name</MudSelectItem>
+        }
+    </MudSelect>
+    <div><MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveAsync">Salvar</MudButton></div>
+    @if (_saved)
+    {
+        <MudText Typo="Typo.caption">Salvo.</MudText>
+    }
+</MudStack>
+
+@code {
+    [Parameter, EditorRequired] public CommandInstance Instance { get; set; } = default!;
+
+    private string? _code;
+    private string? _value;
+    private string? _label;
+    private SlIcon _icon;
+    private bool _saved;
+
+    protected override void OnInitialized()
+    {
+        _code = Instance.Code;
+        _value = Instance.Value;
+        _label = Instance.Label;
+        _icon = Instance.ButtonIcon;
+    }
+
+    private string? CodeHelp(IReadOnlyList<TuyaDataPoint> codes) =>
+        codes.FirstOrDefault(p => p.Code == _code) is { } point && point.Range.Count > 0
+            ? "Valores: " + string.Join(", ", point.Range)
+            : codes.FirstOrDefault(p => p.Code == _code) is { Min: { } min, Max: { } max } ranged
+                ? $"De {min} a {max}{(ranged.Scale > 0 ? $" (escala {ranged.Scale})" : "")}"
+                : null;
+
+    private async Task SaveAsync()
+    {
+        await Instance.SetAsync(_code, _value, _label, _icon);
+        _saved = true;
+    }
+}

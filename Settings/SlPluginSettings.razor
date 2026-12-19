@@ -1,0 +1,156 @@
+@inherits PluginSettingsComponent
+@implements IDisposable
+
+@* Página do plugin no manager (Loja > Smart Life > Configurar): a chave do projeto da Tuya IoT Platform, uma vez para
+   todos os widgets. Enquanto a página está aberta ela segura a conexão, para mostrar o estado e quantos dispositivos
+   vieram. *@
+<MudStack Spacing="3">
+    <MudText Typo="Typo.body2">
+        O plugin fala com a Tuya Cloud, a mesma nuvem do app Smart Life. Para isso ele usa um projeto seu na
+        <MudLink Href="https://platform.tuya.com" Target="_blank">Tuya IoT Platform</MudLink> (é grátis):
+    </MudText>
+    <ol style="margin:0;padding-left:20px" class="mud-typography-body2">
+        <li>Em Cloud &gt; Development, crie um projeto (Smart Home, data center Western America para contas do Brasil).</li>
+        <li>Autorize IoT Core, Authorization Token Management e Smart Home Basic Service. Para o ar por infravermelho, também o IR Control Hub Open Service.</li>
+        <li>Em Devices &gt; Link App Account, leia o QR code no app Smart Life (Eu &gt; ícone de QR no alto), com a conta dona da casa.</li>
+        <li>Copie aqui o Access ID e o Access Secret da aba Overview do projeto.</li>
+    </ol>
+
+    <MudTextField T="string" @bind-Value="_accessId" Label="Access ID / Client ID" Variant="Variant.Outlined" Immediate="true" />
+    <MudTextField T="string" @bind-Value="_secret" Label="Access Secret / Client Secret" Variant="Variant.Outlined" Immediate="true"
+                  InputType="InputType.Password"
+                  HelperText="@(_hasSavedSecret ? "Já salvo. Deixe em branco para manter." : "Fica guardado cifrado para o seu usuário do Windows.")" />
+    <MudSelect T="string" @bind-Value="_dataCenter" Label="Data center" Variant="Variant.Outlined">
+        <MudSelectItem Value="@Automatic">Automático (descobrir)</MudSelectItem>
+        @foreach (var center in TuyaDataCenter.All)
+        {
+            <MudSelectItem Value="@center.Id">@center.Name</MudSelectItem>
+        }
+    </MudSelect>
+
+    <MudStack Row="true" Spacing="2">
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveAsync" Disabled="@(_busy || string.IsNullOrWhiteSpace(_accessId))">
+            Testar e salvar
+        </MudButton>
+        @if (_hasSavedSecret)
+        {
+            <MudButton Variant="Variant.Text" Color="Color.Error" OnClick="Forget" Disabled="_busy">Esquecer a chave</MudButton>
+        }
+    </MudStack>
+
+    @if (_busy)
+    {
+        <MudProgressLinear Indeterminate="true" />
+    }
+    @if (_message is { } message)
+    {
+        <MudAlert Severity="@_severity" Dense="true" Variant="Variant.Outlined">@message</MudAlert>
+    }
+    else
+    {
+        <MudAlert Severity="@HubSeverity" Dense="true" Variant="Variant.Outlined">@HubText</MudAlert>
+    }
+
+    <MudText Typo="Typo.caption">
+        A fechadura não entra nos widgets de propósito: abrir a porta continua só no app, com a confirmação dele.
+    </MudText>
+</MudStack>
+
+@code {
+    private const string Automatic = "auto";
+
+    private string? _accessId;
+    private string? _secret;
+    private string _dataCenter = Automatic;
+    private bool _hasSavedSecret;
+    private bool _busy;
+    private string? _message;
+    private Severity _severity;
+    private IDisposable? _lease;
+
+    private static TuyaHub Hub => SlTileInstance.HubOverride ?? TuyaHub.Shared;
+
+    protected override void OnInitialized()
+    {
+        TuyaHub.Logger = Host.LoggerFactory.CreateLogger("SmartLife");
+        var account = Hub.Store.Load();
+        _accessId = account?.AccessId;
+        _hasSavedSecret = !string.IsNullOrEmpty(account?.Secret);
+        _dataCenter = account?.DataCenter ?? Automatic;
+        Hub.Changed += OnHubChanged;
+        _lease = Hub.Acquire();
+    }
+
+    public void Dispose()
+    {
+        Hub.Changed -= OnHubChanged;
+        _lease?.Dispose();
+    }
+
+    private void OnHubChanged() => _ = InvokeAsync(StateHasChanged);
+
+    private string HubText => Hub.State switch
+    {
+        TuyaHubState.NotConfigured => "Falta a chave do projeto.",
+        TuyaHubState.Connecting => "Conectando à Tuya…",
+        TuyaHubState.Error => Hub.ErrorText ?? "A Tuya recusou.",
+        _ => $"Conectado{(Hub.DataCenter is { } dc ? $" ({dc.Name})" : "")}: {Hub.Devices.Count} dispositivo(s)" +
+             (Hub.UpdatedAt is { } at ? $", lidos às {at.ToLocalTime():HH:mm:ss}." : "."),
+    };
+
+    private Severity HubSeverity => Hub.State switch
+    {
+        TuyaHubState.Ready => Severity.Success,
+        TuyaHubState.Error => Severity.Error,
+        TuyaHubState.NotConfigured => Severity.Warning,
+        _ => Severity.Info,
+    };
+
+    private async Task SaveAsync()
+    {
+        var saved = Hub.Store.Load();
+        var secret = string.IsNullOrWhiteSpace(_secret) ? saved?.Secret ?? "" : _secret.Trim();
+        var account = new TuyaAccount(_accessId?.Trim() ?? "", secret, _dataCenter == Automatic ? null : _dataCenter);
+        if (!account.IsComplete)
+        {
+            (_message, _severity) = ("Preencha o Access ID e o Access Secret.", Severity.Warning);
+            return;
+        }
+        _busy = true;
+        _message = null;
+        try
+        {
+            var (center, count) = await Hub.TestAsync(account);
+            // Salva o data center que respondeu: as próximas conexões vão direto nele.
+            Hub.Store.Save(account with { DataCenter = account.DataCenter ?? center?.Id });
+            _secret = null;
+            _hasSavedSecret = true;
+            _dataCenter = account.DataCenter ?? center?.Id ?? Automatic;
+            (_message, _severity) = count == 0
+                ? ("A chave funcionou, mas não veio nenhum dispositivo. Confira em Devices > Link App Account se a conta do app está vinculada e é a dona da casa.", Severity.Warning)
+                : ($"Pronto: {count} dispositivo(s){(center is null ? "" : $" no data center {center.Name}")}.", Severity.Success);
+        }
+        catch (TuyaApiException ex)
+        {
+            (_message, _severity) = (ex.Hint, Severity.Error);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+        {
+            (_message, _severity) = ("Sem resposta da Tuya. Confira a internet deste PC.", Severity.Error);
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private void Forget()
+    {
+        Hub.Store.Delete();
+        _accessId = null;
+        _secret = null;
+        _hasSavedSecret = false;
+        _dataCenter = Automatic;
+        (_message, _severity) = ("Chave apagada.", Severity.Info);
+    }
+}
