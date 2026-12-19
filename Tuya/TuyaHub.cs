@@ -43,6 +43,7 @@ public sealed class TuyaHub : IAsyncDisposable
     private readonly TimeProvider _time;
     private readonly Dictionary<string, TuyaSpecification> _specs = new(StringComparer.Ordinal);
     private readonly Dictionary<string, AcState> _ac = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, AcRange?> _acRanges = new(StringComparer.Ordinal);
     private readonly Dictionary<string, int> _watchedAc = new(StringComparer.Ordinal);
     private IReadOnlyList<TuyaDevice> _devices = [];
     /// <summary>
@@ -357,10 +358,47 @@ public sealed class TuyaHub : IAsyncDisposable
         }
     }
 
-    /// <summary>Manda o estado ao ar: ligado vai inteiro (modo, temperatura, vento); desligado vai só o "power".</summary>
-    public async Task SendAcAsync(string hubId, string remoteId, AcState state, CancellationToken cancellationToken = default)
+    /// <summary>O que o controle do ar aceita, se já foi lido (ver <see cref="LoadAcRangeAsync"/>).</summary>
+    public AcRange? AcRangeOf(string remoteId)
+    {
+        lock (_lock)
+            return _acRanges.GetValueOrDefault(remoteId);
+    }
+
+    /// <summary>Lê uma vez os modos, temperaturas e ventilações que o controle do ar tem.</summary>
+    public async Task<AcRange?> LoadAcRangeAsync(string hubId, string remoteId, CancellationToken cancellationToken = default)
+    {
+        lock (_lock)
+        {
+            if (_acRanges.TryGetValue(remoteId, out var known))
+                return known;
+        }
+        if (_client is not { } client)
+            return null;
+        AcRange? range = null;
+        try
+        {
+            range = (await client.GetRemoteKeysAsync(hubId, remoteId, cancellationToken).ConfigureAwait(false)).AcRange;
+        }
+        catch (Exception ex) when (ex is TuyaApiException or HttpRequestException or TaskCanceledException && !cancellationToken.IsCancellationRequested)
+        {
+            Logger.LogDebug("Tuya: não li as teclas do ar {Remote}: {Error}", remoteId, ex.Message);
+            return null; // tenta de novo na próxima vez
+        }
+        lock (_lock)
+            _acRanges[remoteId] = range;
+        return range;
+    }
+
+    /// <summary>
+    /// Manda o estado ao ar: ligado vai inteiro (modo, temperatura, vento), ajustado ao que o controle tem; desligado
+    /// vai só o "power". Devolve o estado que foi mandado.
+    /// </summary>
+    public async Task<AcState> SendAcAsync(string hubId, string remoteId, AcState state, CancellationToken cancellationToken = default)
     {
         var client = _client ?? throw new InvalidOperationException("Configure a chave da Tuya na página do plugin.");
+        if (state.Power && await LoadAcRangeAsync(hubId, remoteId, cancellationToken).ConfigureAwait(false) is { } range)
+            state = range.Fit(state);
         AcState? before;
         lock (_lock)
         {
@@ -370,10 +408,21 @@ public sealed class TuyaHub : IAsyncDisposable
         Changed?.Invoke();
         try
         {
-            if (state.Power)
-                await client.SendAcSceneAsync(hubId, remoteId, state, cancellationToken).ConfigureAwait(false);
-            else
+            if (!state.Power)
                 await client.SendAcCommandAsync(hubId, remoteId, "power", 0, cancellationToken).ConfigureAwait(false);
+            else
+            {
+                try
+                {
+                    await client.SendAcSceneAsync(hubId, remoteId, state, cancellationToken).ConfigureAwait(false);
+                }
+                catch (TuyaApiException ex) when (ex.Code == TuyaErrors.IrNotSupported && AcRangeOf(remoteId) is null)
+                {
+                    // Sem a lista do controle para ajustar a combinação: ao menos liga com o que ele lembrar.
+                    Logger.LogInformation("Tuya: o ar {Remote} recusou {State}; tentando só ligar.", remoteId, state);
+                    await client.SendAcCommandAsync(hubId, remoteId, "power", 1, cancellationToken).ConfigureAwait(false);
+                }
+            }
         }
         catch
         {
@@ -387,6 +436,7 @@ public sealed class TuyaHub : IAsyncDisposable
             Changed?.Invoke();
             throw;
         }
+        return state;
     }
 
     private async Task RefreshAcAsync(string hubId, string remoteId, CancellationToken token = default)
@@ -493,6 +543,7 @@ public sealed class TuyaHub : IAsyncDisposable
         {
             _specs.Clear();
             _expected.Clear();
+            _acRanges.Clear();
             _ac.Clear();
         }
         ErrorText = null;

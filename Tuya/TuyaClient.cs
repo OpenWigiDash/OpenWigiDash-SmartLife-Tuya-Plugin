@@ -29,6 +29,8 @@ public static class TuyaErrors
     public const int WrongDataCenter = 2017;
     public const int TrialExpired = 28841002;
     public const int ApiNotAuthorized = 28841105;
+    /// <summary>Infravermelho: a combinação pedida não existe na biblioteca de códigos do controle.</summary>
+    public const int IrNotSupported = 30100;
 
     public static string? Hint(int code) => code switch
     {
@@ -39,6 +41,7 @@ public static class TuyaErrors
         WrongDataCenter => "Data center errado para este projeto. Deixe em Automático ou escolha o do projeto.",
         TrialExpired => "O período grátis do IoT Core venceu. Na Tuya IoT Platform: Cloud > Cloud Services > IoT Core > Extend Trial Period.",
         ApiNotAuthorized => "Falta autorizar a API no projeto (Cloud > Development > projeto > Service API). Para o ar, o IR Control Hub Open Service.",
+        IrNotSupported => "O controle deste aparelho não tem esse comando (modo, temperatura ou ventilação fora da biblioteca de códigos dele).",
         _ => null,
     };
 
@@ -49,7 +52,7 @@ public static class TuyaErrors
         NoPermission or ApiNotAuthorized => "Sem permissão",
         TrialExpired => "Renove o teste",
         WrongDataCenter => "Data center errado",
-        CommandNotSupported => "Não aceito",
+        CommandNotSupported or IrNotSupported => "Não aceito",
         _ => $"Erro {code}",
     };
 }
@@ -172,7 +175,7 @@ public sealed class TuyaClient : IDisposable
         var keys = result.ValueKind == JsonValueKind.Object && result.TryGetProperty("key_list", out var list) && list.ValueKind == JsonValueKind.Array
             ? list.EnumerateArray().Select(IrKey.ParseStandard).OfType<IrKey>().ToList()
             : [];
-        return new IrKeys((int)(Json.Num(result, "category_id") ?? 0), keys);
+        return new IrKeys((int)(Json.Num(result, "category_id") ?? 0), keys) { AcRange = AcRange.Parse(result) };
     }
 
     /// <summary>As teclas aprendidas no app (controle DIY).</summary>

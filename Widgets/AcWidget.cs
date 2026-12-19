@@ -102,6 +102,9 @@ public sealed class AcInstance(IWidgetContext context) : SlTileInstance(context)
     {
         _watch?.Dispose();
         _watch = _awake && HubId is { } hub && DeviceId is { } remote ? Hub.WatchAc(hub, remote) : null;
+        // Já lê o que o controle aceita, para o modo trocar só entre os que ele tem.
+        if (_watch is not null)
+            _ = Hub.LoadAcRangeAsync(HubId!, DeviceId!);
     }
 
     protected override (string Text, Color Dot, string? Caption)? NotReady()
@@ -170,8 +173,8 @@ public sealed class AcInstance(IWidgetContext context) : SlTileInstance(context)
             TouchKind.Tap => state with { Power = !state.Power },
             TouchKind.SwipeUp => WithTemperature(state, 1),
             TouchKind.SwipeDown => WithTemperature(state, -1),
-            TouchKind.SwipeRight => state with { Mode = (state.Mode + 1) % AcState.ModeNames.Count },
-            TouchKind.SwipeLeft => state with { Mode = (state.Mode + AcState.ModeNames.Count - 1) % AcState.ModeNames.Count },
+            TouchKind.SwipeRight => state with { Mode = NextMode(state.Mode, 1) },
+            TouchKind.SwipeLeft => state with { Mode = NextMode(state.Mode, -1) },
             TouchKind.LongPress => state with { Wind = (state.Wind + 1) % AcState.WindNames.Count },
             _ => null,
         };
@@ -184,10 +187,20 @@ public sealed class AcInstance(IWidgetContext context) : SlTileInstance(context)
             Flash(touch.Kind == TouchKind.LongPress ? $"Vento {next.WindName.ToLowerInvariant()}" : next.Mode != state.Mode ? next.ModeName : $"Liga em {next.Temperature} °C");
             return;
         }
-        await Hub.SendAcAsync(HubId!, DeviceId!, next, cancellationToken).ConfigureAwait(false);
+        next = await Hub.SendAcAsync(HubId!, DeviceId!, next, cancellationToken).ConfigureAwait(false);
         await KeepAsync(next).ConfigureAwait(false);
         if (touch.Kind == TouchKind.LongPress)
             Flash($"Vento {next.WindName.ToLowerInvariant()}");
+    }
+
+    /// <summary>O próximo modo que o controle deste ar tem (sem a lista dele, os cinco da Tuya).</summary>
+    private int NextMode(int mode, int direction)
+    {
+        var modes = (DeviceId is { } id ? Hub.AcRangeOf(id)?.ModeList : null) is { Count: > 0 } known
+            ? known
+            : [.. Enumerable.Range(0, AcState.ModeNames.Count)];
+        var index = modes.ToList().IndexOf(mode);
+        return modes[((index < 0 ? 0 : index + direction) % modes.Count + modes.Count) % modes.Count];
     }
 
     private static AcState WithTemperature(AcState state, int step) =>

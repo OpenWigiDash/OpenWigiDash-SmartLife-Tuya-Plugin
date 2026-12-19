@@ -292,4 +292,28 @@ public sealed class WidgetTests : IDisposable
         Assert.Equal("/v2.0/infrareds/h1/remotes/diy1/learning-codes", call.PathAndQuery);
         Assert.Equal("""{"code":"ABCD"}""", call.Body);
     }
+
+    [Fact]
+    public async Task Air_conditioner_fits_the_state_to_what_its_remote_has()
+    {
+        // O "Ar da Sala": a biblioteca dele só tem frio de 18 a 30 e ventilação 1 a 3 (sem automático).
+        _tuya.Keys["ac1"] = JsonNode.Parse("""
+            {"category_id":5,"key_list":[],"key_range":[
+              {"mode":0,"temp_list":[{"temp":18,"fan_list":[{"fan":1},{"fan":2},{"fan":3}]},{"temp":24,"fan_list":[{"fan":1},{"fan":2},{"fan":3}]},{"temp":30,"fan_list":[{"fan":1}]}]},
+              {"mode":3,"temp_list":[{"temp":24,"fan_list":[{"fan":2}]}]}]}
+            """)!.AsObject();
+        var ac = await Create<AcInstance>(new AcWidget(), WidgetSize.Small, ("device", "ac1"), ("hub", "h1"));
+
+        await ac.OnTouchAsync(Tap(), CancellationToken.None);
+        await ac.Idle;
+
+        // Pedido: frio, 23 °C, vento automático → mandado: frio, 24 °C, vento 1.
+        Assert.Equal("""{"power":1,"mode":0,"temp":24,"wind":1}""", _tuya.Commands.Last().Body);
+        Assert.Equal("24 °C", ac.CurrentVisual().Big);
+
+        // Trocar o modo passa só pelos que ele tem (0 → 3), e a combinação se ajusta de novo.
+        await ac.OnTouchAsync(Gesture(TouchKind.SwipeRight), CancellationToken.None);
+        await ac.Idle;
+        Assert.Equal("""{"power":1,"mode":3,"temp":24,"wind":2}""", _tuya.Commands.Last().Body);
+    }
 }

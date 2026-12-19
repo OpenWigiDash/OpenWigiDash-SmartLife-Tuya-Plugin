@@ -201,7 +201,62 @@ public sealed record IrKey(string Name, string? Key, int? KeyId, string? Code)
 }
 
 /// <summary>As teclas de um controle e a categoria dele no IR da Tuya (5 = ar, 2 = TV, 999 = DIY).</summary>
-public sealed record IrKeys(int CategoryId, IReadOnlyList<IrKey> Keys);
+public sealed record IrKeys(int CategoryId, IReadOnlyList<IrKey> Keys)
+{
+    /// <summary>No ar: os modos, temperaturas e ventilações que a biblioteca de códigos dele tem (<c>key_range</c>).</summary>
+    public AcRange? AcRange { get; init; }
+}
+
+/// <summary>
+/// O que o controle de um ar aceita: cada modo com as temperaturas dele, e cada temperatura com as ventilações. Cada
+/// marca tem a sua biblioteca de códigos; pedir uma combinação que não existe nela faz a Tuya recusar (ex.: 30100).
+/// </summary>
+public sealed record AcRange(IReadOnlyDictionary<int, IReadOnlyDictionary<int, IReadOnlyList<int>>> Modes)
+{
+    /// <summary>O estado mais perto do pedido que o controle tem: mesmo modo (ou o primeiro), temperatura mais perto, vento igual (ou o primeiro).</summary>
+    public AcState Fit(AcState state)
+    {
+        if (Modes.Count == 0)
+            return state;
+        var mode = Modes.ContainsKey(state.Mode) ? state.Mode : Modes.Keys.Order().First();
+        var temps = Modes[mode];
+        if (temps.Count == 0)
+            return state with { Mode = mode };
+        var temp = temps.Keys.OrderBy(t => Math.Abs(t - state.Temperature)).ThenBy(t => t).First();
+        var winds = temps[temp];
+        var wind = winds.Count == 0 || winds.Contains(state.Wind) ? state.Wind : winds.Order().First();
+        return state with { Mode = mode, Temperature = temp, Wind = wind };
+    }
+
+    /// <summary>Os modos que o controle tem, em ordem (para trocar de modo só entre eles).</summary>
+    public IReadOnlyList<int> ModeList => [.. Modes.Keys.Order()];
+
+    internal static AcRange? Parse(JsonElement result)
+    {
+        if (result.ValueKind != JsonValueKind.Object || !result.TryGetProperty("key_range", out var range) || range.ValueKind != JsonValueKind.Array)
+            return null;
+        var modes = new Dictionary<int, IReadOnlyDictionary<int, IReadOnlyList<int>>>();
+        foreach (var m in range.EnumerateArray())
+        {
+            if (Json.Num(m, "mode") is not { } mode)
+                continue;
+            var temps = new Dictionary<int, IReadOnlyList<int>>();
+            if (m.TryGetProperty("temp_list", out var tl) && tl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var t in tl.EnumerateArray())
+                {
+                    if (Json.Num(t, "temp") is not { } temp)
+                        continue;
+                    temps[(int)temp] = t.TryGetProperty("fan_list", out var fl) && fl.ValueKind == JsonValueKind.Array
+                        ? [.. fl.EnumerateArray().Select(f => Json.Num(f, "fan")).OfType<double>().Select(f => (int)f)]
+                        : [];
+                }
+            }
+            modes[(int)mode] = temps;
+        }
+        return modes.Count == 0 ? null : new AcRange(modes);
+    }
+}
 
 /// <summary>
 /// O ar-condicionado por infravermelho: o último comando mandado. <c>Mode</c>: 0 frio, 1 quente, 2 automático,
