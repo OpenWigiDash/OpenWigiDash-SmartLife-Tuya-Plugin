@@ -213,12 +213,26 @@ public static class TileRenderer
                 var glyph = Math.Min(em * 0.9f, cell.Height * 0.8f);
                 SlGlyphs.Draw(g, readings[i].Icon, new RectangleF(cell.X - 3 * k, cell.Y + (cell.Height - glyph) / 2, glyph, glyph),
                     first ? v.Accent ?? TilePalette.IconRest : TilePalette.Dim, background: background);
+                var x = cell.X + glyph + 4 * k;
+                var room = cell.Right - x;
+                // Número e unidade medidos e desenhados com o mesmo formato (sem a folga do GDI+), e o número diminui
+                // até os dois caberem: antes a folga cortava "23,5" em "2…".
+                float valueWidth, unitWidth;
+                while (true)
+                {
+                    using var probe = fonts.Bold(em);
+                    using var probeUnit = fonts.Regular(em * 0.5f);
+                    valueWidth = Tight(g, readings[i].Value, probe);
+                    unitWidth = Tight(g, readings[i].Unit, probeUnit);
+                    if (valueWidth + unitWidth + 3 * k <= room || em <= 12)
+                        break;
+                    em -= 1;
+                }
                 using var font = fonts.Bold(em);
                 using var unitFont = fonts.Regular(em * 0.5f);
-                var x = cell.X + glyph + 4 * k;
-                var valueWidth = g.MeasureString(readings[i].Value, font, PointF.Empty, StringFormat.GenericTypographic).Width + 2;
-                DrawText(g, readings[i].Value, font, first ? TilePalette.Ink : TilePalette.IconRest, new RectangleF(x, cell.Y, valueWidth + 4, cell.Height), StringAlignment.Near);
-                DrawText(g, readings[i].Unit, unitFont, TilePalette.Dim, new RectangleF(x + valueWidth + 2 * k, cell.Y + em * 0.12f, cell.Right - x - valueWidth, cell.Height), StringAlignment.Near);
+                DrawTight(g, readings[i].Value, font, first ? TilePalette.Ink : TilePalette.IconRest, new RectangleF(x, cell.Y, room, cell.Height));
+                DrawTight(g, readings[i].Unit, unitFont, TilePalette.Dim,
+                    new RectangleF(x + valueWidth + 3 * k, cell.Y + em * 0.12f, Math.Max(1, room - valueWidth - 3 * k), cell.Height));
             }
         }
         if (!string.IsNullOrEmpty(v.Detail))
@@ -388,6 +402,29 @@ public static class TileRenderer
             em -= 1;
         }
         return em;
+    }
+
+    private static StringFormat TightFormat()
+    {
+        var format = (StringFormat)StringFormat.GenericTypographic.Clone();
+        format.LineAlignment = StringAlignment.Center;
+        format.FormatFlags |= StringFormatFlags.NoWrap | StringFormatFlags.MeasureTrailingSpaces;
+        return format;
+    }
+
+    /// <summary>Largura do texto sem a folga que o GDI+ põe dos lados.</summary>
+    private static float Tight(Graphics g, string text, Font font)
+    {
+        using var format = TightFormat();
+        return g.MeasureString(text, font, PointF.Empty, format).Width;
+    }
+
+    /// <summary>Texto à esquerda, sem folga, centrado na altura (número e unidade do sensor).</summary>
+    private static void DrawTight(Graphics g, string text, Font font, Color color, RectangleF rect)
+    {
+        using var brush = new SolidBrush(color);
+        using var format = TightFormat();
+        g.DrawString(text, font, brush, rect, format);
     }
 
     private static void DrawText(Graphics g, string text, Font font, Color color, RectangleF rect, StringAlignment alignment)
