@@ -85,6 +85,7 @@ public sealed class WidgetTests : IDisposable
         Assert.Equal(0.5, visual.Level!.Value, 2);
 
         await light.OnTouchAsync(Tap(), CancellationToken.None);
+        await light.Idle;
 
         Assert.Contains("\"switch_led\",\"value\":false", _tuya.Commands.Last().Body);
         Assert.Equal("Desligada", light.CurrentVisual().Big);
@@ -95,6 +96,7 @@ public sealed class WidgetTests : IDisposable
     {
         var light = await Create<LightInstance>(new LightWidget(), WidgetSize.Small, ("device", "l1"));
         await light.OnTouchAsync(Gesture(TouchKind.SwipeUp), CancellationToken.None);
+        await light.Idle;
         // 50% + 10% = 60% de 10..1000 = 604
         Assert.Contains("\"bright_value_v2\",\"value\":604", _tuya.Commands.Last().Body);
     }
@@ -110,6 +112,7 @@ public sealed class WidgetTests : IDisposable
 
         var size = new FakeContext(WidgetSize.Wide).PixelSize;
         await light.OnTouchAsync(Tap(size.Width - 5, 5), CancellationToken.None);
+        await light.Idle;
 
         var body = JsonNode.Parse(_tuya.Commands.Last().Body)!["commands"]![0]!;
         Assert.Equal("colour_data_v2", body["code"]!.GetValue<string>());
@@ -122,6 +125,7 @@ public sealed class WidgetTests : IDisposable
     {
         var light = await Create<LightInstance>(new LightWidget(), WidgetSize.Small, ("device", "l2"));
         await light.OnTouchAsync(Gesture(TouchKind.LongPress), CancellationToken.None);
+        await light.Idle;
         // Azul (228) → Roxo (275)
         Assert.Contains("\"h\":275", _tuya.Commands.Last().Body);
         Assert.Equal("Roxo", light.CurrentVisual().Detail);
@@ -138,6 +142,7 @@ public sealed class WidgetTests : IDisposable
         await plug.SetChannelAsync("switch_usb1");
         Assert.Equal("Ligado", plug.CurrentVisual().Big);
         await plug.OnTouchAsync(Tap(), CancellationToken.None);
+        await plug.Idle;
 
         Assert.Contains("\"switch_usb1\",\"value\":false", _tuya.Commands.Last().Body);
     }
@@ -151,6 +156,7 @@ public sealed class WidgetTests : IDisposable
         Assert.Equal("Offline", visual.Detail);
         Assert.Equal("Árvore de Natal", visual.Caption);
         await plug.OnTouchAsync(Tap(), CancellationToken.None);
+        await plug.Idle;
         Assert.Empty(_tuya.Commands);
     }
 
@@ -183,11 +189,13 @@ public sealed class WidgetTests : IDisposable
 
         // Desligado, subir a temperatura só guarda (mandar ligaria o ar).
         await ac.OnTouchAsync(Gesture(TouchKind.SwipeUp), CancellationToken.None);
+        await ac.Idle;
         Assert.Empty(_tuya.Commands);
         Assert.Equal("Liga em 24 °C", ac.CurrentVisual().Detail); // o aviso do toque
         Assert.Equal(24, ac.State.Temperature);
 
         await ac.OnTouchAsync(Tap(), CancellationToken.None);
+        await ac.Idle;
         Assert.Equal("""{"power":1,"mode":0,"temp":24,"wind":0}""", _tuya.Commands.Last().Body);
         var visual = ac.CurrentVisual();
         Assert.Equal("24 °C", visual.Big);
@@ -195,6 +203,7 @@ public sealed class WidgetTests : IDisposable
         Assert.Equal("Frio · vento automático", visual.Detail);
 
         await ac.OnTouchAsync(Gesture(TouchKind.SwipeRight), CancellationToken.None);
+        await ac.Idle;
         Assert.Contains("\"mode\":1", _tuya.Commands.Last().Body);
         Assert.Equal(TilePalette.Heat, ac.CurrentVisual().Accent);
     }
@@ -212,11 +221,13 @@ public sealed class WidgetTests : IDisposable
         var toggle = await Create<CommandInstance>(new CommandWidget(), WidgetSize.Small, ("device", "p1"), ("code", "child_lock"), ("label", "Trava"));
         Assert.Equal("Trava", toggle.CurrentVisual().Big);
         await toggle.OnTouchAsync(Tap(), CancellationToken.None);
+        await toggle.Idle;
         Assert.Contains("\"child_lock\",\"value\":true", _tuya.Commands.Last().Body);
 
         var scene = await Create<CommandInstance>(new CommandWidget(), WidgetSize.Small, ("device", "l1"), ("code", "work_mode"), ("value", "\"colour\""));
         Assert.Null(scene.CurrentVisual().Accent);
         await scene.OnTouchAsync(Tap(), CancellationToken.None);
+        await scene.Idle;
         Assert.Contains("\"work_mode\",\"value\":\"colour\"", _tuya.Commands.Last().Body);
         Assert.Equal(TilePalette.Brand, scene.CurrentVisual().Accent);
     }
@@ -227,6 +238,7 @@ public sealed class WidgetTests : IDisposable
         var plug = await Create<SwitchInstance>(new SwitchWidget(), WidgetSize.Small, ("device", "p1"));
         _tuya.FailWith = TuyaErrors.TrialExpired;
         await plug.OnTouchAsync(Tap(), CancellationToken.None);
+        await plug.Idle;
         var visual = plug.CurrentVisual();
         Assert.Equal("Renove o teste", visual.Detail);
         Assert.Equal(TilePalette.Error, visual.Accent);

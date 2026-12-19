@@ -166,4 +166,34 @@ public class ClientTests
         Assert.True(remotes.Single(r => r.RemoteId == "ac1").IsAirConditioner);
         Assert.Equal("h1", remotes[0].HubId);
     }
+
+    [Fact]
+    public async Task Hub_keeps_the_sent_value_until_the_cloud_catches_up()
+    {
+        var (hub, tuya) = TestHub.Create();
+        TuyaHub.ConfirmDelay = TimeSpan.FromHours(1);
+        try
+        {
+            var plug = FakeTuya.Device("p1", "PC de Casa", "cz", true, ("switch_1", false));
+            tuya.Devices.Add(plug);
+            await hub.PollAsync(CancellationToken.None);
+            await hub.SendAsync("p1", [TuyaCommand.Of("switch_1", true)]);
+
+            // A tomada ainda não avisou a nuvem: a leitura traz o valor antigo, mas o tile não volta atrás.
+            plug["status"]![0]!["value"] = false;
+            await hub.PollAsync(CancellationToken.None);
+            Assert.True(hub.Find("p1")!.Bool("switch_1"));
+
+            // A nuvem confirmou: segue a nuvem de novo (e um desligar pelo app aparece normalmente).
+            plug["status"]![0]!["value"] = true;
+            await hub.PollAsync(CancellationToken.None);
+            plug["status"]![0]!["value"] = false;
+            await hub.PollAsync(CancellationToken.None);
+            Assert.False(hub.Find("p1")!.Bool("switch_1"));
+        }
+        finally
+        {
+            TuyaHub.ConfirmDelay = TimeSpan.FromSeconds(1.5);
+        }
+    }
 }

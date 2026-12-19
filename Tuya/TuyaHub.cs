@@ -24,8 +24,11 @@ public sealed class TuyaHub : IAsyncDisposable
     /// <summary>De quanto em quanto tempo relê os dispositivos. A cota da Tuya é por chamada: não vale ler mais rápido.</summary>
     internal static TimeSpan PollInterval { get; set; } = TimeSpan.FromSeconds(15);
 
-    /// <summary>Depois de um comando, quanto esperar para ler o estado confirmado.</summary>
+    /// <summary>Depois de um comando, quanto esperar para ler o estado confirmado (lê de novo no dobro e no quádruplo).</summary>
     internal static TimeSpan ConfirmDelay { get; set; } = TimeSpan.FromSeconds(1.5);
+
+    /// <summary>Por quanto tempo o valor mandado vale mais que o que a nuvem diz (o dispositivo pode demorar a avisar).</summary>
+    internal static TimeSpan ExpectFor { get; set; } = TimeSpan.FromSeconds(8);
 
     /// <summary>O ar muda pouco (só pelo app ou por outro widget): relê a cada tantas voltas da lista.</summary>
     private const int AcEvery = 4;
@@ -42,6 +45,11 @@ public sealed class TuyaHub : IAsyncDisposable
     private readonly Dictionary<string, AcState> _ac = new(StringComparer.Ordinal);
     private readonly Dictionary<string, int> _watchedAc = new(StringComparer.Ordinal);
     private IReadOnlyList<TuyaDevice> _devices = [];
+    /// <summary>
+    /// Comandos mandados há pouco, por dispositivo: o valor esperado vale até a nuvem confirmar (ou o prazo vencer).
+    /// Sem isto, a leitura logo depois do toque ainda trazia o valor antigo e o tile voltava atrás por um ciclo.
+    /// </summary>
+    private readonly Dictionary<string, (List<TuyaCommand> Commands, DateTimeOffset Until)> _expected = new(StringComparer.Ordinal);
     private (IReadOnlyList<IrRemote> List, DateTimeOffset At)? _remotes;
     private TuyaClient? _client;
     private int _leases;
@@ -182,7 +190,7 @@ public sealed class TuyaHub : IAsyncDisposable
             var devices = await client.ListDevicesAsync(token).ConfigureAwait(false);
             if (!ReferenceEquals(client, _client))
                 return; // a chave mudou no meio
-            _devices = devices;
+            _devices = WithExpected(devices);
             UpdatedAt = _time.GetUtcNow();
             ErrorCode = 0;
             ErrorText = null;
@@ -248,6 +256,56 @@ public sealed class TuyaHub : IAsyncDisposable
 
     // ------------------------------------------------------------------ comandos
 
+    /// <summary>A lista lida com os valores mandados há pouco que a nuvem ainda não confirmou.</summary>
+    private IReadOnlyList<TuyaDevice> WithExpected(IReadOnlyList<TuyaDevice> devices)
+    {
+        lock (_lock)
+        {
+            if (_expected.Count == 0)
+                return devices;
+            var now = _time.GetUtcNow();
+            return [.. devices.Select(device =>
+            {
+                if (!_expected.TryGetValue(device.Id, out var expected))
+                    return device;
+                // Confirmado o que a nuvem já diz igual; o resto continua esperado até o prazo.
+                var missing = expected.Commands.Where(c => !Confirmed(device, c)).ToList();
+                if (missing.Count == 0 || now > expected.Until)
+                {
+                    _expected.Remove(device.Id);
+                    return device;
+                }
+                _expected[device.Id] = (missing, expected.Until);
+                return device.With(missing);
+            })];
+        }
+    }
+
+    private static bool Confirmed(TuyaDevice device, TuyaCommand command)
+    {
+        if (!device.Status.TryGetValue(command.Code, out var current))
+            return false;
+        var wanted = System.Text.Json.JsonSerializer.SerializeToElement(command.Value);
+        if (current.ValueKind == System.Text.Json.JsonValueKind.String && wanted.ValueKind == System.Text.Json.JsonValueKind.Object)
+            return current.GetString() is { } text && Same(text, wanted);
+        return current.ValueKind == wanted.ValueKind && current.GetRawText() == wanted.GetRawText()
+            || current.ValueKind == System.Text.Json.JsonValueKind.String && wanted.ValueKind == System.Text.Json.JsonValueKind.String && current.GetString() == wanted.GetString();
+    }
+
+    /// <summary>Cor: a nuvem devolve texto com JSON, nós mandamos objeto. Compara campo a campo.</summary>
+    private static bool Same(string text, System.Text.Json.JsonElement wanted)
+    {
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(text);
+            return wanted.EnumerateObject().All(p => doc.RootElement.TryGetProperty(p.Name, out var v) && v.GetRawText() == p.Value.GetRawText());
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return false;
+        }
+    }
+
     /// <summary>
     /// Manda os comandos. O tile já mostra o estado esperado; a lista é relida logo depois para confirmar (ou
     /// desfazer, se o dispositivo não obedeceu).
@@ -257,6 +315,13 @@ public sealed class TuyaHub : IAsyncDisposable
         var client = _client ?? throw new InvalidOperationException("Configure a chave da Tuya na página do plugin.");
         var before = _devices;
         _devices = [.. before.Select(d => d.Id == deviceId ? d.With(commands) : d)];
+        lock (_lock)
+        {
+            var merged = _expected.TryGetValue(deviceId, out var old)
+                ? [.. old.Commands.Where(o => commands.All(c => c.Code != o.Code)), .. commands]
+                : commands.ToList();
+            _expected[deviceId] = (merged, _time.GetUtcNow() + ExpectFor);
+        }
         Changed?.Invoke();
         try
         {
@@ -264,37 +329,64 @@ public sealed class TuyaHub : IAsyncDisposable
         }
         catch
         {
-            _devices = before;
+            lock (_lock)
+                _expected.Remove(deviceId);
+            _devices = [.. _devices.Select(d => d.Id == deviceId ? before.FirstOrDefault(b => b.Id == deviceId) ?? d : d)];
             Changed?.Invoke();
             throw;
         }
         _ = ConfirmSoonAsync();
     }
 
+    /// <summary>Lê de novo depois de 1,5 s, 3 s e 6 s: o dispositivo avisa a nuvem no tempo dele.</summary>
     private async Task ConfirmSoonAsync()
     {
-        try
+        var waited = TimeSpan.Zero;
+        foreach (var factor in new[] { 1, 2, 4 })
         {
-            await Task.Delay(ConfirmDelay, _time).ConfigureAwait(false);
+            try
+            {
+                await Task.Delay(ConfirmDelay * factor - waited, _time).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            waited = ConfirmDelay * factor;
+            RefreshNow();
         }
-        catch (OperationCanceledException)
-        {
-            return;
-        }
-        RefreshNow();
     }
 
     /// <summary>Manda o estado ao ar: ligado vai inteiro (modo, temperatura, vento); desligado vai só o "power".</summary>
     public async Task SendAcAsync(string hubId, string remoteId, AcState state, CancellationToken cancellationToken = default)
     {
         var client = _client ?? throw new InvalidOperationException("Configure a chave da Tuya na página do plugin.");
-        if (state.Power)
-            await client.SendAcSceneAsync(hubId, remoteId, state, cancellationToken).ConfigureAwait(false);
-        else
-            await client.SendAcCommandAsync(hubId, remoteId, "power", 0, cancellationToken).ConfigureAwait(false);
+        AcState? before;
         lock (_lock)
-            _ac[remoteId] = state;
+        {
+            before = _ac.GetValueOrDefault(remoteId);
+            _ac[remoteId] = state; // o tile já mostra; volta se a Tuya recusar
+        }
         Changed?.Invoke();
+        try
+        {
+            if (state.Power)
+                await client.SendAcSceneAsync(hubId, remoteId, state, cancellationToken).ConfigureAwait(false);
+            else
+                await client.SendAcCommandAsync(hubId, remoteId, "power", 0, cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            lock (_lock)
+            {
+                if (before is null)
+                    _ac.Remove(remoteId);
+                else
+                    _ac[remoteId] = before;
+            }
+            Changed?.Invoke();
+            throw;
+        }
     }
 
     private async Task RefreshAcAsync(string hubId, string remoteId, CancellationToken token = default)
@@ -369,6 +461,7 @@ public sealed class TuyaHub : IAsyncDisposable
         lock (_lock)
         {
             _specs.Clear();
+            _expected.Clear();
             _ac.Clear();
         }
         ErrorText = null;

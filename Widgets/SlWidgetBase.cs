@@ -244,21 +244,63 @@ public abstract class SlTileInstance : IWidgetInstance
                     break;
             }
         }
-        if (touch.IsGesture)
-            _feedback = null; // o aviso do toque anterior sai quando vem outro
+        if (!touch.IsGesture)
+            return;
+        _feedback = null; // o aviso do toque anterior sai quando vem outro
+        // A nuvem leva meio segundo ou mais. Se o toque esperasse aqui, o host só redesenharia depois (ele não chama
+        // RenderAsync enquanto OnTouchAsync não volta). Então o comando segue em segundo plano, um de cada vez, e o
+        // tile já mostra o estado esperado.
+        _last = SendInBackgroundAsync(touch);
+    }
+
+    private readonly SemaphoreSlim _sending = new(1, 1);
+    private Task _last = Task.CompletedTask;
+
+    /// <summary>Termina quando os comandos dos toques já feitos foram mandados (para os testes).</summary>
+    internal Task Idle => _last;
+
+    private async Task SendInBackgroundAsync(TouchEvent touch)
+    {
+        var token = _stop.Token;
         try
         {
-            await OnReadyTouchAsync(touch, cancellationToken).ConfigureAwait(false);
+            await _sending.WaitAsync(token).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException)
+        {
+            return;
+        }
+        try
+        {
+            await OnReadyTouchAsync(touch, token).ConfigureAwait(false);
         }
         catch (TuyaApiException ex)
         {
             Context.Logger.LogInformation("Tuya recusou: {Code} {Message}", ex.Code, ex.TuyaMessage);
             Flash(TuyaErrors.Short(ex.Code), ok: false);
         }
-        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException && !cancellationToken.IsCancellationRequested)
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException && !token.IsCancellationRequested)
         {
             Context.Logger.LogInformation(ex, "Falha ao falar com a Tuya.");
             Flash("Sem resposta", ok: false);
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException)
+        {
+        }
+        catch (Exception ex)
+        {
+            Context.Logger.LogWarning(ex, "Falha no comando do Smart Life.");
+            Flash("Falhou", ok: false);
+        }
+        finally
+        {
+            try
+            {
+                _sending.Release();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
         }
     }
 
