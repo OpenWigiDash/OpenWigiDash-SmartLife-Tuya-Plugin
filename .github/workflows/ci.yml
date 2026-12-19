@@ -1,0 +1,39 @@
+name: CI
+
+# Build e testes em cada PR e em cada push na main. Não publica nada.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Setup .NET
+      uses: actions/setup-dotnet@v4
+      with:
+        dotnet-version: '10.0.x'
+
+    - name: Test
+      run: dotnet test tests/SmartLifePlugin.Tests
+      env:
+        SMARTLIFE_PREVIEWS: ${{ github.workspace }}/previews
+
+    # Os tiles desenhados nos testes (RenderTests), para conferir o visual sem o aparelho.
+    - name: Prévias dos tiles
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: previews
+        path: previews
+        if-no-files-found: ignore
+
+    - name: Pack (confere o pacote de plugin)
+      run: dotnet pack SmartLifePlugin.csproj -c Release -o nupkgs

@@ -1,0 +1,70 @@
+@inherits WidgetSettingsComponent<SlTileInstance>
+@implements IDisposable
+
+@* Configurações de qualquer widget do Smart Life: o estado da conexão (com o caminho para a página do plugin quando
+   falta a chave), o dispositivo e as opções do widget, se ele tiver. *@
+<MudStack Spacing="4">
+    @if (Instance.Hub.State is not TuyaHubState.Ready)
+    {
+        <MudAlert Severity="@(Instance.Hub.State is TuyaHubState.Error ? Severity.Error : Instance.Hub.State is TuyaHubState.NotConfigured ? Severity.Warning : Severity.Info)"
+                  Dense="true" Variant="Variant.Outlined">
+            <MudText Typo="Typo.body2">@StatusText</MudText>
+            @if (Instance.Hub.State is not TuyaHubState.Connecting)
+            {
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small" Class="mt-2"
+                           StartIcon="@Icons.Material.Filled.Settings" OnClick="OpenPluginSettings">Configurar a Tuya</MudButton>
+                @if (_noPluginPage)
+                {
+                    <MudText Typo="Typo.caption" Style="display:block" Class="mt-1">
+                        Abra Loja de plugins, aba Instalados, e clique em Configurar no Smart Life.
+                    </MudText>
+                }
+            }
+        </MudAlert>
+    }
+
+    @if (Instance.UsesDevicePicker)
+    {
+        var candidates = Instance.Candidates;
+        <MudSelect T="string" Value="@Instance.DeviceId" ValueChanged="Instance.SetDeviceAsync" Label="@Instance.DeviceLabel"
+                   Variant="Variant.Outlined" Style="min-width:280px" Disabled="@(candidates.Count == 0)"
+                   HelperText="@(candidates.Count == 0 ? "Nenhum dispositivo deste tipo na conta (ainda)." : null)">
+            @foreach (var device in candidates)
+            {
+                <MudSelectItem Value="@device.Id">@(device.Online ? device.Name : $"{device.Name} (offline)")</MudSelectItem>
+            }
+            @if (Instance.DeviceId is { } id && candidates.All(d => d.Id != id))
+            {
+                <MudSelectItem Value="@id">@($"{id} (não encontrado)")</MudSelectItem>
+            }
+        </MudSelect>
+    }
+
+    <MudTextField T="string" Value="@Instance.Title" ValueChanged="Instance.SetTitleAsync" Label="Título no tile"
+                  Variant="Variant.Outlined" Style="min-width:280px" Clearable="true" MaxLength="40"
+                  Placeholder="@(Instance.Device?.Name)" HelperText="Vazio = o nome do dispositivo no app." />
+
+    @if (Instance.OptionsComponent is { } options)
+    {
+        <DynamicComponent Type="options" Parameters="@(new Dictionary<string, object?> { ["Instance"] = Instance })" />
+    }
+</MudStack>
+
+@code {
+    private bool _noPluginPage;
+
+    private string StatusText => Instance.Hub.State switch
+    {
+        TuyaHubState.NotConfigured => "Falta configurar a chave da Tuya na página do plugin.",
+        TuyaHubState.Error => Instance.Hub.ErrorText ?? "A Tuya recusou.",
+        _ => "Conectando à Tuya…",
+    };
+
+    protected override void OnInitialized() => Instance.Changed += OnChanged;
+
+    public void Dispose() => Instance.Changed -= OnChanged;
+
+    private async Task OpenPluginSettings() => _noPluginPage = !await Context.OpenPluginSettingsAsync();
+
+    private void OnChanged() => _ = InvokeAsync(StateHasChanged);
+}

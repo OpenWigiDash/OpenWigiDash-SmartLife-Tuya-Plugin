@@ -1,0 +1,139 @@
+@* Comando livre: qual data point e que valor, ou, num controle de infravermelho, qual tecla; e o nome e o ícone do
+   botão. *@
+<MudStack Spacing="3">
+    @if (Instance.Device is { } device && Instance.IsInfrared)
+    {
+        @if (_irError is { } error)
+        {
+            <MudAlert Severity="Severity.Warning" Dense="true" Variant="Variant.Outlined">@error</MudAlert>
+            <div><MudButton Variant="Variant.Outlined" Size="Size.Small" OnClick="() => LoadIrAsync(device)">Procurar de novo</MudButton></div>
+        }
+        else if (_irKeys is null)
+        {
+            <MudProgressLinear Indeterminate="true" />
+            <MudText Typo="Typo.caption">Lendo as teclas do controle…</MudText>
+        }
+        else
+        {
+            <MudSelect T="int" @bind-Value="_irIndex" Label="Tecla" Variant="Variant.Outlined" Style="min-width:280px"
+                       HelperText="@(_irKeys.Keys.Any(k => k.IsLearned) ? "Teclas aprendidas no app Smart Life." : "Teclas do controle no app Smart Life.")">
+                @for (var i = 0; i < _irKeys.Keys.Count; i++)
+                {
+                    var index = i;
+                    <MudSelectItem Value="@index">@_irKeys.Keys[index].Name</MudSelectItem>
+                }
+            </MudSelect>
+        }
+    }
+    else if (Instance.Device is { } dataDevice)
+    {
+        var codes = Instance.AvailableCodes(dataDevice);
+        <MudSelect T="string" @bind-Value="_code" Label="Comando" Variant="Variant.Outlined" Style="min-width:280px"
+                   HelperText="@CodeHelp(codes)">
+            @foreach (var point in codes)
+            {
+                <MudSelectItem Value="@point.Code">@(string.IsNullOrEmpty(point.Type) ? point.Code : $"{point.Code} ({point.Type})")</MudSelectItem>
+            }
+        </MudSelect>
+        <MudTextField T="string" @bind-Value="_value" Label="Valor" Variant="Variant.Outlined"
+                      HelperText='Em JSON: true, 30, "scene". Vazio num liga/desliga = alternar.' />
+    }
+    <MudTextField T="string" @bind-Value="_label" Label="Nome no botão" Variant="Variant.Outlined"
+                  HelperText="@(Instance.IsInfrared ? "Vazio = o nome da tecla." : "Vazio = o nome do comando.")" />
+    <MudSelect T="SlIcon" @bind-Value="_icon" Label="Ícone" Variant="Variant.Outlined" Style="min-width:220px">
+        @foreach (var (icon, name) in CommandInstance.Icons)
+        {
+            <MudSelectItem Value="@icon">@name</MudSelectItem>
+        }
+    </MudSelect>
+    <div><MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveAsync" Disabled="@(Instance.IsInfrared && _irRemote is null)">Salvar</MudButton></div>
+    @if (_saved)
+    {
+        <MudText Typo="Typo.caption">Salvo.</MudText>
+    }
+</MudStack>
+
+@code {
+    [Parameter, EditorRequired] public CommandInstance Instance { get; set; } = default!;
+
+    private string? _code;
+    private string? _value;
+    private string? _label;
+    private SlIcon _icon;
+    private bool _saved;
+    private string? _deviceId;
+    private IrRemote? _irRemote;
+    private IrKeys? _irKeys;
+    private int _irIndex = -1;
+    private string? _irError;
+
+    protected override void OnInitialized()
+    {
+        _code = Instance.Code;
+        _value = Instance.Value;
+        _label = Instance.Label;
+        _icon = Instance.ButtonIcon;
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        // O dispositivo pode mudar com a tela aberta: relê as teclas do novo controle.
+        if (Instance.Device is { } device && device.Id != _deviceId)
+        {
+            _deviceId = device.Id;
+            _saved = false;
+            if (Instance.IsInfrared)
+                await LoadIrAsync(device);
+        }
+    }
+
+    private async Task LoadIrAsync(TuyaDevice device)
+    {
+        _irKeys = null;
+        _irError = null;
+        _irRemote = null;
+        try
+        {
+            _irRemote = await Instance.Hub.FindRemoteAsync(device.Id);
+            if (_irRemote is null)
+            {
+                _irError = "Não achei este controle em nenhum hub de infravermelho da conta.";
+                return;
+            }
+            _irKeys = await Instance.Hub.ListIrKeysAsync(_irRemote.HubId, _irRemote.RemoteId);
+            if (_irKeys.Keys.Count == 0)
+                _irError = "Este controle não tem teclas cadastradas. Aprenda as teclas no app Smart Life.";
+            var current = Instance.IrButton;
+            _irIndex = current is null ? -1 : _irKeys.Keys.ToList().FindIndex(k => k == current);
+        }
+        catch (TuyaApiException ex)
+        {
+            _irError = ex.Hint;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or InvalidOperationException)
+        {
+            _irError = ex is InvalidOperationException ? ex.Message : "Sem resposta da Tuya.";
+        }
+    }
+
+    private string? CodeHelp(IReadOnlyList<TuyaDataPoint> codes) =>
+        codes.FirstOrDefault(p => p.Code == _code) is { } point && point.Range.Count > 0
+            ? "Valores: " + string.Join(", ", point.Range)
+            : codes.FirstOrDefault(p => p.Code == _code) is { Min: { } min, Max: { } max } ranged
+                ? $"De {min} a {max}{(ranged.Scale > 0 ? $" (escala {ranged.Scale})" : "")}"
+                : codes.Count == 0 ? "Este dispositivo não informou comandos." : null;
+
+    private async Task SaveAsync()
+    {
+        if (Instance.IsInfrared && _irRemote is { } remote)
+        {
+            var key = _irKeys is { } keys && _irIndex >= 0 && _irIndex < keys.Keys.Count ? keys.Keys[_irIndex] : null;
+            await Instance.SetIrAsync(remote.HubId, _irKeys?.CategoryId ?? remote.CategoryId, key, _label, _icon);
+        }
+        else
+        {
+            await Instance.SetAsync(_code, _value, _label, _icon);
+        }
+        _saved = true;
+    }
+}
