@@ -29,6 +29,10 @@ public class RenderTests
         var sensor = Device("Quarto Casal", "wsdcg", ("va_temperature", 235), ("va_humidity", 61), ("va_battery", 80));
         var spec = new TuyaSpecification(new Dictionary<string, TuyaDataPoint>(), new Dictionary<string, TuyaDataPoint> { ["va_temperature"] = new("va_temperature", "Integer") { Scale = 1 } });
 
+        var door = Device("Porta Principal", "ms", ("residual_electricity", 90), ("unlock_fingerprint", 1));
+        var doorNow = new DateTimeOffset(2026, 12, 19, 23, 0, 0, TimeSpan.Zero);
+        var doorTimes = new Dictionary<string, DateTimeOffset> { ["unlock_fingerprint"] = doorNow.AddHours(-8.5) };
+
         var all = new (string Name, Func<bool, TileVisual> Visual, WidgetSize[] Sizes)[]
         {
             ("luz-ligada", steps => LightInstance.Visual(lampOn, codes, 0.7, steps), [WidgetSize.Mini, WidgetSize.Small, WidgetSize.Wide, WidgetSize.Large]),
@@ -39,6 +43,8 @@ public class RenderTests
             ("ar-ligado", steps => AcInstance.Visual("Ar da Bella", new AcState(true, 0, 23, 0), steps), [WidgetSize.Mini, WidgetSize.Small, WidgetSize.Wide, WidgetSize.Large]),
             ("ar-desligado", steps => AcInstance.Visual("Ar da Sala", new AcState(false, 1, 26, 2), steps), [WidgetSize.Small, WidgetSize.Wide]),
             ("comando", _ => CommandInstance.Visual(plug, "child_lock", null, "Trava", SlIcon.Bolt), [WidgetSize.Mini, WidgetSize.Small]),
+            ("fechadura", _ => LockInstance.Visual(door, doorTimes, null, doorNow, TimeZoneInfo.Utc), [WidgetSize.Mini, WidgetSize.Small, WidgetSize.Wide]),
+            ("fechadura-confirmar", _ => new TileVisual(SlIcon.LockOpen) { Caption = "Porta Principal", Big = "Abrir?", MiniText = "Abrir?", Accent = TilePalette.Warn, Detail = "Toque para confirmar" }, [WidgetSize.Mini, WidgetSize.Small, WidgetSize.Wide]),
             ("offline", _ => new TileVisual(SlIcon.Plug) { Layout = TileLayout.Offline, Caption = "Árvore de Natal", Detail = "Offline", StatusDot = TilePalette.Faint }, [WidgetSize.Small]),
             ("catalogo-luz", _ => new TileVisual(SlIcon.Bulb) { Layout = TileLayout.Catalog, Big = "Luz" }, [WidgetSize.Small]),
             ("catalogo-ar", _ => new TileVisual(SlIcon.AirConditioner) { Layout = TileLayout.Catalog, Big = "Ar" }, [WidgetSize.Small]),

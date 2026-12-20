@@ -45,6 +45,11 @@ public sealed class TuyaHub : IAsyncDisposable
     private readonly Dictionary<string, AcState> _ac = new(StringComparer.Ordinal);
     private readonly Dictionary<string, AcRange?> _acRanges = new(StringComparer.Ordinal);
     private readonly Dictionary<string, int> _watchedAc = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, int> _watchedLocks = new(StringComparer.Ordinal);
+    /// <summary>Hora em que a fechadura avisou cada data point (para "aberta por digital às 14:32").</summary>
+    private readonly Dictionary<string, IReadOnlyDictionary<string, DateTimeOffset>> _lockTimes = new(StringComparer.Ordinal);
+    /// <summary>Os valores de abertura da última leitura: mudou, relê as horas na hora.</summary>
+    private readonly Dictionary<string, string> _lockSeen = new(StringComparer.Ordinal);
     private IReadOnlyList<TuyaDevice> _devices = [];
     /// <summary>
     /// Comandos mandados há pouco, por dispositivo: o valor esperado vale até a nuvem confirmar (ou o prazo vencer).
@@ -111,6 +116,15 @@ public sealed class TuyaHub : IAsyncDisposable
             return _ac.GetValueOrDefault(remoteId);
     }
 
+    /// <summary>Quando a fechadura avisou cada data point (vazio até a primeira leitura, ou se a conta não lê).</summary>
+    public IReadOnlyDictionary<string, DateTimeOffset> LockTimes(string deviceId)
+    {
+        lock (_lock)
+            return _lockTimes.GetValueOrDefault(deviceId) ?? EmptyTimes;
+    }
+
+    private static readonly IReadOnlyDictionary<string, DateTimeOffset> EmptyTimes = new Dictionary<string, DateTimeOffset>();
+
     // ------------------------------------------------------------------ quem está olhando
 
     /// <summary>Um widget acordado na tela (ou a página do plugin aberta): enquanto houver um, a lista é relida.</summary>
@@ -132,7 +146,16 @@ public sealed class TuyaHub : IAsyncDisposable
         lock (_lock)
             _watchedAc[key] = _watchedAc.GetValueOrDefault(key) + 1;
         _ = RefreshAcAsync(hubId, remoteId);
-        return new AcLease(this, key);
+        return new WatchLease(this, _watchedAc, key);
+    }
+
+    /// <summary>O widget da fechadura quer a hora das aberturas desta fechadura.</summary>
+    public IDisposable WatchLock(string deviceId)
+    {
+        lock (_lock)
+            _watchedLocks[deviceId] = _watchedLocks.GetValueOrDefault(deviceId) + 1;
+        _ = RefreshLockAsync(deviceId);
+        return new WatchLease(this, _watchedLocks, deviceId);
     }
 
     private void Release()
@@ -197,7 +220,8 @@ public sealed class TuyaHub : IAsyncDisposable
             ErrorText = null;
             SetState(TuyaHubState.Ready);
             await LoadSpecsAsync(client, devices, token).ConfigureAwait(false);
-            if (_round++ % AcEvery == 0)
+            var slow = _round++ % AcEvery == 0;
+            if (slow)
             {
                 string[] watched;
                 lock (_lock)
@@ -208,6 +232,7 @@ public sealed class TuyaHub : IAsyncDisposable
                     await RefreshAcAsync(parts[0], parts[1], token).ConfigureAwait(false);
                 }
             }
+            await RefreshLocksAsync(devices, slow, token).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !token.IsCancellationRequested)
         {
@@ -464,6 +489,71 @@ public sealed class TuyaHub : IAsyncDisposable
     }
 
     /// <summary>
+    /// As horas da fechadura: de vez em quando e logo que um valor de abertura muda na lista (alguém abriu a porta).
+    /// </summary>
+    private async Task RefreshLocksAsync(IReadOnlyList<TuyaDevice> devices, bool slow, CancellationToken token)
+    {
+        string[] watched;
+        lock (_lock)
+            watched = [.. _watchedLocks.Keys];
+        foreach (var id in watched)
+        {
+            if (devices.FirstOrDefault(d => d.Id == id) is not { } device)
+                continue;
+            var seen = string.Join("|", device.Status.Where(p => p.Key.StartsWith("unlock_", StringComparison.Ordinal) || p.Key == "lock_motor_state")
+                .OrderBy(p => p.Key, StringComparer.Ordinal).Select(p => p.Key + "=" + p.Value.GetRawText()));
+            bool changed;
+            lock (_lock)
+            {
+                changed = !_lockSeen.TryGetValue(id, out var before) || before != seen;
+                _lockSeen[id] = seen;
+            }
+            if (slow || changed)
+                await RefreshLockAsync(id, token).ConfigureAwait(false);
+        }
+    }
+
+    private async Task RefreshLockAsync(string deviceId, CancellationToken token = default)
+    {
+        if (_client is not { } client)
+            return;
+        try
+        {
+            var times = await client.GetReportTimesAsync(deviceId, token).ConfigureAwait(false);
+            lock (_lock)
+                _lockTimes[deviceId] = times;
+            Changed?.Invoke();
+        }
+        catch (Exception ex) when (ex is TuyaApiException or HttpRequestException or TaskCanceledException && !token.IsCancellationRequested)
+        {
+            Logger.LogDebug("Tuya: não li as horas da fechadura {Device}: {Error}", deviceId, ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// Abre a porta. Confere antes se "abrir remotamente" está ligado no app (se a fechadura disser), para dar um
+    /// aviso que a pessoa entende em vez de um erro da nuvem.
+    /// </summary>
+    public async Task UnlockAsync(string deviceId, CancellationToken cancellationToken = default)
+    {
+        var client = _client ?? throw new InvalidOperationException("Configure a chave da Tuya na página do plugin.");
+        bool? allowed = null;
+        try
+        {
+            allowed = await client.GetRemoteUnlockAsync(deviceId, cancellationToken).ConfigureAwait(false);
+        }
+        catch (TuyaApiException ex) when (ex.Code is not (TuyaErrors.NoPermission or TuyaErrors.ApiNotAuthorized or TuyaErrors.TrialExpired))
+        {
+            Logger.LogDebug("Tuya: não li o desbloqueio remoto de {Device}: {Error}", deviceId, ex.Message);
+        }
+        if (allowed == false)
+            throw new TuyaApiException(TuyaErrors.RemoteUnlockOff, "remote unlock disabled");
+        await client.UnlockAsync(deviceId, cancellationToken).ConfigureAwait(false);
+        Logger.LogInformation("Tuya: porta {Device} aberta pelo tile.", deviceId);
+        _ = ConfirmSoonAsync();
+    }
+
+    /// <summary>
     /// Os controles de infravermelho de todos os hubs da conta (para a pessoa escolher o ar). Guarda por alguns
     /// minutos: a lista só muda quando alguém cadastra um controle no app.
     /// </summary>
@@ -545,6 +635,8 @@ public sealed class TuyaHub : IAsyncDisposable
             _expected.Clear();
             _acRanges.Clear();
             _ac.Clear();
+            _lockTimes.Clear();
+            _lockSeen.Clear();
         }
         ErrorText = null;
         ErrorCode = 0;
@@ -593,7 +685,7 @@ public sealed class TuyaHub : IAsyncDisposable
         }
     }
 
-    private sealed class AcLease(TuyaHub hub, string key) : IDisposable
+    private sealed class WatchLease(TuyaHub hub, Dictionary<string, int> watched, string key) : IDisposable
     {
         private int _disposed;
 
@@ -603,11 +695,11 @@ public sealed class TuyaHub : IAsyncDisposable
                 return;
             lock (hub._lock)
             {
-                var left = hub._watchedAc.GetValueOrDefault(key) - 1;
+                var left = watched.GetValueOrDefault(key) - 1;
                 if (left <= 0)
-                    hub._watchedAc.Remove(key);
+                    watched.Remove(key);
                 else
-                    hub._watchedAc[key] = left;
+                    watched[key] = left;
             }
         }
     }

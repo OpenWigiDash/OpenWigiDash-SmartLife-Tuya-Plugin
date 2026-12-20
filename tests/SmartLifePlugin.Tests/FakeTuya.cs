@@ -32,6 +32,18 @@ internal sealed class FakeTuya : HttpMessageHandler
     public Dictionary<string, JsonArray> Learned { get; } = [];
 
     /// <summary>Só este host aceita a chave (os outros respondem como data center errado).</summary>
+    /// <summary>Fechadura: data points com hora (shadow), por dispositivo.</summary>
+    public Dictionary<string, JsonArray> Shadow { get; } = [];
+
+    /// <summary>Fechadura: "abrir remotamente sem senha" ligado (ausente = a fechadura não diz).</summary>
+    public Dictionary<string, bool> RemoteUnlock { get; } = [];
+
+    /// <summary>Fechadura que recusa o door-operate e só abre pelo endpoint antigo.</summary>
+    public bool DoorOperateUnsupported { get; set; }
+
+    /// <summary>Quantas vezes a porta foi aberta.</summary>
+    public int Opened { get; private set; }
+
     public string Host { get; set; } = "openapi.tuyaus.com";
 
     /// <summary>Erro forçado em qualquer chamada que não seja o token (ex.: 28841002).</summary>
@@ -99,6 +111,29 @@ internal sealed class FakeTuya : HttpMessageHandler
                     current[sent["code"]!.GetValue<string>()] = sent["value"]!.ToString();
                 return Json(Ok(JsonValue.Create(true)));
             }
+        }
+        if (path.StartsWith("/v2.0/cloud/thing/", StringComparison.Ordinal) && path.EndsWith("/shadow/properties", StringComparison.Ordinal))
+            return Json(Ok(new JsonObject { ["properties"] = Shadow.TryGetValue(parts[3], out var props) ? props.DeepClone() : new JsonArray() }));
+        if (path.EndsWith("/door-lock/remote-unlocks", StringComparison.Ordinal))
+        {
+            var list = new JsonArray();
+            if (RemoteUnlock.TryGetValue(parts[2], out var open))
+                list.Add(new JsonObject { ["remote_unlock_type"] = "remoteUnlockWithoutPwd", ["open"] = open });
+            return Json(Ok(list));
+        }
+        if (path.EndsWith("/door-lock/password-ticket", StringComparison.Ordinal))
+            return Json(Ok(new JsonObject { ["ticket_id"] = "tk" + Calls.Count, ["ticket_key"] = "x", ["expire_time"] = 300 }));
+        if (path.EndsWith("/password-free/door-operate", StringComparison.Ordinal))
+        {
+            if (DoorOperateUnsupported)
+                return Json(Fail(2009, "not support this device"));
+            Opened++;
+            return Json(Ok(JsonValue.Create(true)));
+        }
+        if (path.EndsWith("/door-lock/password-free/open-door", StringComparison.Ordinal))
+        {
+            Opened++;
+            return Json(Ok(JsonValue.Create(true)));
         }
         return Json(Fail(1100, "unknown " + path));
     }

@@ -1,0 +1,16 @@
+@* Fechadura: como abrir e o que a Tuya precisa para deixar. *@
+<MudAlert Severity="Severity.Info" Dense="true" Variant="Variant.Outlined">
+    <MudText Typo="Typo.body2">
+        Para abrir, segure o tile até a barra encher e toque de novo em até @((int)LockInstance.ConfirmWindow.TotalSeconds) segundos.
+        Um toque simples só atualiza o estado.
+    </MudText>
+    <MudText Typo="Typo.body2" Class="mt-2">
+        Para abrir pela nuvem, a Tuya precisa de duas coisas: o <b>Smart Lock Open Service</b> autorizado no projeto
+        (Tuya IoT Platform &gt; Cloud &gt; projeto &gt; Service API) e o <b>Desbloqueio remoto</b> ligado nas configurações da
+        fechadura no app Smart Life.
+    </MudText>
+</MudAlert>
+
+@code {
+    [Parameter, EditorRequired] public LockInstance Instance { get; set; } = default!;
+}
