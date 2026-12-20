@@ -31,6 +31,10 @@ public static class TuyaErrors
     public const int ApiNotAuthorized = 28841105;
     /// <summary>Infravermelho: a combinação pedida não existe na biblioteca de códigos do controle.</summary>
     public const int IrNotSupported = 30100;
+    /// <summary>Nosso: a fechadura está com "abrir remotamente" desligado no app.</summary>
+    public const int RemoteUnlockOff = -10;
+    /// <summary>Nosso: a nuvem aceitou a chamada mas a fechadura não abriu.</summary>
+    public const int LockRefused = -11;
 
     public static string? Hint(int code) => code switch
     {
@@ -40,8 +44,10 @@ public static class TuyaErrors
         CommandNotSupported => "O dispositivo não aceita esse comando.",
         WrongDataCenter => "Data center errado para este projeto. Deixe em Automático ou escolha o do projeto.",
         TrialExpired => "O período grátis do IoT Core venceu. Na Tuya IoT Platform: Cloud > Cloud Services > IoT Core > Extend Trial Period.",
-        ApiNotAuthorized => "Falta autorizar a API no projeto (Cloud > Development > projeto > Service API). Para o ar, o IR Control Hub Open Service.",
+        ApiNotAuthorized => "Falta autorizar a API no projeto (Cloud > Development > projeto > Service API). Para o ar, o IR Control Hub Open Service; para a fechadura, o Smart Lock Open Service.",
         IrNotSupported => "O controle deste aparelho não tem esse comando (modo, temperatura ou ventilação fora da biblioteca de códigos dele).",
+        RemoteUnlockOff => "A fechadura não deixa abrir à distância. No app Smart Life: fechadura > Configurações > ative \"Desbloqueio remoto\" (sem senha).",
+        LockRefused => "A fechadura não abriu. Confira se ela está online e com \"Desbloqueio remoto\" ativo no app.",
         _ => null,
     };
 
@@ -53,6 +59,8 @@ public static class TuyaErrors
         TrialExpired => "Renove o teste",
         WrongDataCenter => "Data center errado",
         CommandNotSupported or IrNotSupported => "Não aceito",
+        RemoteUnlockOff => "Ative no app",
+        LockRefused => "Não abriu",
         _ => $"Erro {code}",
     };
 }
@@ -130,6 +138,76 @@ public sealed class TuyaClient : IDisposable
             ["commands"] = new JsonArray([.. commands.Select(c => (JsonNode)new JsonObject { ["code"] = c.Code, ["value"] = c.Value?.DeepClone() })]),
         };
         return SendAsync(HttpMethod.Post, $"/v1.0/iot-03/devices/{Uri.EscapeDataString(deviceId)}/commands", body, cancellationToken);
+    }
+
+    // ------------------------------------------------------------------ fechadura (Smart Lock Open Service)
+
+    /// <summary>
+    /// Os data points com a hora em que o dispositivo avisou cada um (a lista comum não traz a hora). Na fechadura é
+    /// assim que se sabe quando e como ela foi aberta pela última vez.
+    /// </summary>
+    public async Task<IReadOnlyDictionary<string, DateTimeOffset>> GetReportTimesAsync(string deviceId, CancellationToken cancellationToken)
+    {
+        var result = await SendAsync(HttpMethod.Get, $"/v2.0/cloud/thing/{Uri.EscapeDataString(deviceId)}/shadow/properties", null, cancellationToken).ConfigureAwait(false);
+        var times = new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal);
+        if (result.ValueKind == JsonValueKind.Object && result.TryGetProperty("properties", out var list) && list.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var p in list.EnumerateArray())
+            {
+                if (Json.Str(p, "code") is { Length: > 0 } code && Json.Num(p, "time") is { } ms && ms > 0)
+                    times[code] = DateTimeOffset.FromUnixTimeMilliseconds((long)ms);
+            }
+        }
+        return times;
+    }
+
+    /// <summary>
+    /// "Abrir remotamente sem senha" ligado no app? <c>null</c> = a fechadura não diz (aí tenta abrir assim mesmo).
+    /// </summary>
+    public async Task<bool?> GetRemoteUnlockAsync(string deviceId, CancellationToken cancellationToken)
+    {
+        var result = await SendAsync(HttpMethod.Get, $"/v1.0/devices/{Uri.EscapeDataString(deviceId)}/door-lock/remote-unlocks", null, cancellationToken).ConfigureAwait(false);
+        if (result.ValueKind != JsonValueKind.Array)
+            return null;
+        foreach (var item in result.EnumerateArray())
+        {
+            if (Json.Str(item, "remote_unlock_type") == "remoteUnlockWithoutPwd")
+                return item.TryGetProperty("open", out var open) ? Json.Bool(open) : null;
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Abre a porta: pede um ticket de uso único e manda abrir sem senha. Algumas fechaduras recusam o endpoint novo
+    /// (door-operate) e aceitam o antigo (password-free/open-door): nesse caso tenta o antigo com outro ticket. O
+    /// primeiro foi recusado, então não abre duas vezes.
+    /// </summary>
+    public async Task UnlockAsync(string deviceId, CancellationToken cancellationToken)
+    {
+        var id = Uri.EscapeDataString(deviceId);
+        try
+        {
+            var ticket = await GetLockTicketAsync(id, cancellationToken).ConfigureAwait(false);
+            await SendAsync(HttpMethod.Post, $"/v1.0/smart-lock/devices/{id}/password-free/door-operate",
+                new JsonObject { ["ticket_id"] = ticket, ["open"] = true }, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+        catch (TuyaApiException ex) when (ex.Code is not (TuyaErrors.NoPermission or TuyaErrors.ApiNotAuthorized or TuyaErrors.TrialExpired or TuyaErrors.SignInvalid))
+        {
+            // segue para o endpoint antigo
+        }
+        var second = await GetLockTicketAsync(id, cancellationToken).ConfigureAwait(false);
+        var result = await SendAsync(HttpMethod.Post, $"/v1.0/devices/{id}/door-lock/password-free/open-door",
+            new JsonObject { ["ticket_id"] = second }, cancellationToken).ConfigureAwait(false);
+        if (result.ValueKind == JsonValueKind.False)
+            throw new TuyaApiException(TuyaErrors.LockRefused, "open-door returned false");
+    }
+
+    private async Task<string> GetLockTicketAsync(string escapedId, CancellationToken cancellationToken)
+    {
+        var result = await SendAsync(HttpMethod.Post, $"/v1.0/devices/{escapedId}/door-lock/password-ticket", null, cancellationToken).ConfigureAwait(false);
+        return (result.ValueKind == JsonValueKind.Object ? Json.Str(result, "ticket_id") : null)
+            ?? throw new TuyaApiException(TuyaErrors.LockRefused, "no ticket_id");
     }
 
     // ------------------------------------------------------------------ infravermelho

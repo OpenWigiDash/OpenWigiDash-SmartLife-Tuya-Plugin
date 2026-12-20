@@ -26,12 +26,12 @@ public static class TuyaCategory
     public const string InfraredAc = "infrared_ac";
     /// <summary>Hub de infravermelho (a ponte dos controles virtuais).</summary>
     public const string InfraredHub = "wnykq";
-    /// <summary>Fechadura: o plugin não abre porta (fica no app, com a confirmação dele).</summary>
+    /// <summary>Fechadura: só o widget dela, que abre com toque longo e confirmação.</summary>
     public const string Lock = "ms";
 
     public static bool IsLight(string? category) => category is Light or CeilingLight or StripLight;
 
-    public static bool IsLock(string? category) => category is Lock or "jtmspro" or "videolock";
+    public static bool IsLock(string? category) => category is Lock or "jtmspro" or "jtmsbh" or "videolock" or "photolock" or "mk";
 
     /// <summary>Controle virtual de infravermelho (ar, TV, ventilador, DIY): vive num hub e não tem data points.</summary>
     public static bool IsInfraredRemote(string? category) =>

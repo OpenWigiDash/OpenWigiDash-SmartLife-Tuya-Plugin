@@ -134,8 +134,14 @@ public abstract class SlTileInstance : IWidgetInstance
 
     public Type? SettingsComponent => typeof(SlSettings);
 
-    /// <summary>Os dispositivos que a pessoa pode escolher. A fechadura nunca entra: abrir a porta fica no app.</summary>
-    public IReadOnlyList<TuyaDevice> Candidates => [.. Hub.Devices.Where(d => !TuyaCategory.IsLock(d.Category) && Accepts(d)).OrderBy(d => d.Name, StringComparer.CurrentCultureIgnoreCase)];
+    /// <summary>
+    /// Os dispositivos que a pessoa pode escolher. A fechadura só entra no widget dela, que pede confirmação antes de
+    /// abrir (no Comando, um toque abriria a porta).
+    /// </summary>
+    public IReadOnlyList<TuyaDevice> Candidates => [.. Hub.Devices.Where(d => TuyaCategory.IsLock(d.Category) == ForLocks && Accepts(d)).OrderBy(d => d.Name, StringComparer.CurrentCultureIgnoreCase)];
+
+    /// <summary>Widget de fechadura (só ele lista fechaduras).</summary>
+    protected virtual bool ForLocks => false;
 
     /// <summary>Tem ação no long-press (desenha a barra enchendo).</summary>
     protected virtual bool HasLongPress => false;

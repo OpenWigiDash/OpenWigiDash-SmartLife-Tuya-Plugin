@@ -19,6 +19,10 @@ public enum SlIcon
     Switch,
     Home,
     Battery,
+    /// <summary>Cadeado fechado (fechadura trancada).</summary>
+    Lock,
+    /// <summary>Cadeado aberto (fechadura destrancada ou abrindo).</summary>
+    LockOpen,
 }
 
 /// <summary>Desenha um <see cref="SlIcon"/> dentro de uma caixa quadrada, com traço de 1,8 em 24.</summary>
@@ -165,6 +169,21 @@ internal static class SlGlyphs
                     g.DrawPath(pen, path);
                 g.DrawLine(pen, P(21.5f, 10.5f), P(21.5f, 13.5f));
                 g.FillRectangle(brush, R(5, 9.5f, 8, 5));
+                break;
+            case SlIcon.Lock:
+            case SlIcon.LockOpen:
+                using (var path = Rounded(R(4.5f, 10.5f, 15, 11), 2.2f * k))
+                    g.DrawPath(pen, path);
+                using (var path = new GraphicsPath())
+                {
+                    // Haste: fechada desce dos dois lados; aberta sobe e solta do lado direito.
+                    var right = icon == SlIcon.Lock ? 10.5f : 6.5f;
+                    path.AddLine(P(8, 10.5f), P(8, 7));
+                    path.AddArc(R(8, 3, 8, 8), 180, 180);
+                    path.AddLine(P(16, 7), P(16, right));
+                    g.DrawPath(pen, path);
+                }
+                g.DrawLine(pen, P(12, 14.8f), P(12, 17.2f));
                 break;
         }
 

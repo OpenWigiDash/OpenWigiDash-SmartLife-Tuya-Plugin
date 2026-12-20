@@ -68,11 +68,122 @@ public sealed class WidgetTests : IDisposable
     }
 
     [Fact]
-    public async Task Lock_never_appears_to_choose()
+    public async Task Lock_appears_only_in_its_own_widget()
     {
         var command = await Create<CommandInstance>(new CommandWidget(), WidgetSize.Small);
         Assert.DoesNotContain(command.Candidates, d => d.Category == "ms");
         Assert.Contains(command.Candidates, d => d.Id == "l1");
+        var door = await Create<LockInstance>(new LockWidget(), WidgetSize.Small);
+        Assert.Equal(["k1"], door.Candidates.Select(d => d.Id));
+    }
+
+    [Fact]
+    public async Task Lock_opens_only_after_long_press_and_confirmation()
+    {
+        var door = await Create<LockInstance>(new LockWidget(), WidgetSize.Small, ("device", "k1"));
+        Assert.Equal("Bateria 90%", door.CurrentVisual().Detail);
+
+        await door.OnTouchAsync(Tap(), CancellationToken.None); // toque simples não abre
+        await door.Idle;
+        Assert.Equal(0, _tuya.Opened);
+
+        await door.OnTouchAsync(Gesture(TouchKind.LongPress), CancellationToken.None);
+        await door.Idle;
+        Assert.True(door.Armed);
+        Assert.Equal("Abrir?", door.CurrentVisual().Big);
+        Assert.Equal(0, _tuya.Opened);
+
+        await door.OnTouchAsync(Tap(), CancellationToken.None);
+        await door.Idle;
+        Assert.Equal(1, _tuya.Opened);
+        Assert.False(door.Armed);
+        Assert.Equal("Porta aberta", door.CurrentVisual().Detail);
+        Assert.Contains(_tuya.Commands, c => c.PathAndQuery.EndsWith("/password-free/door-operate", StringComparison.Ordinal) && c.Body.Contains("\"open\":true"));
+    }
+
+    [Fact]
+    public async Task Lock_confirmation_expires()
+    {
+        var door = await Create<LockInstance>(new LockWidget(), WidgetSize.Small, ("device", "k1"));
+        var old = LockInstance.ConfirmWindow;
+        LockInstance.ConfirmWindow = TimeSpan.Zero;
+        try
+        {
+            await door.OnTouchAsync(Gesture(TouchKind.LongPress), CancellationToken.None);
+            await door.Idle;
+            await door.OnTouchAsync(Tap(), CancellationToken.None);
+            await door.Idle;
+            Assert.Equal(0, _tuya.Opened);
+        }
+        finally
+        {
+            LockInstance.ConfirmWindow = old;
+        }
+    }
+
+    [Fact]
+    public async Task Lock_with_remote_unlock_off_explains_and_does_not_open()
+    {
+        _tuya.RemoteUnlock["k1"] = false;
+        var door = await Create<LockInstance>(new LockWidget(), WidgetSize.Small, ("device", "k1"));
+        await door.OnTouchAsync(Gesture(TouchKind.LongPress), CancellationToken.None);
+        await door.Idle;
+        await door.OnTouchAsync(Tap(), CancellationToken.None);
+        await door.Idle;
+        Assert.Equal(0, _tuya.Opened);
+        Assert.Equal("Ative no app", door.CurrentVisual().Detail);
+    }
+
+    [Fact]
+    public async Task Lock_falls_back_to_the_old_endpoint()
+    {
+        _tuya.DoorOperateUnsupported = true;
+        await _hub.UnlockAsync("k1");
+        Assert.Equal(1, _tuya.Opened);
+        Assert.Contains(_tuya.Commands, c => c.PathAndQuery.EndsWith("/door-lock/password-free/open-door", StringComparison.Ordinal));
+        Assert.Equal(2, _tuya.Commands.Count(c => c.PathAndQuery.EndsWith("/password-ticket", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public void Lock_shows_the_last_opening()
+    {
+        var device = new TuyaDevice("k1", "Porta", "ms", true, new Dictionary<string, System.Text.Json.JsonElement>
+        {
+            ["unlock_fingerprint"] = System.Text.Json.JsonSerializer.SerializeToElement(1),
+            ["unlock_password"] = System.Text.Json.JsonSerializer.SerializeToElement(2),
+            ["battery_state"] = System.Text.Json.JsonSerializer.SerializeToElement("high"),
+        });
+        var zone = TimeZoneInfo.CreateCustomTimeZone("BRT", TimeSpan.FromHours(-3), "BRT", "BRT");
+        var now = new DateTimeOffset(2026, 12, 19, 23, 0, 0, TimeSpan.FromHours(-3));
+        var times = new Dictionary<string, DateTimeOffset>
+        {
+            ["unlock_password"] = new DateTimeOffset(2026, 12, 19, 9, 5, 0, TimeSpan.FromHours(-3)),
+            ["unlock_fingerprint"] = new DateTimeOffset(2026, 12, 19, 14, 32, 0, TimeSpan.FromHours(-3)),
+            ["battery_state"] = now,
+        };
+        var visual = LockInstance.Visual(device, times, null, now, zone);
+        Assert.Equal("14:32", visual.Big);
+        Assert.Equal("Abriu: digital", visual.Detail);
+
+        var yesterday = LockInstance.Visual(device, times, null, now.AddDays(1), zone);
+        Assert.Equal("ontem", yesterday.Big);
+        Assert.Equal("Abriu: digital · 14:32", yesterday.Detail);
+
+        var withMotor = device with { Status = new Dictionary<string, System.Text.Json.JsonElement>(device.Status) { ["lock_motor_state"] = System.Text.Json.JsonSerializer.SerializeToElement(false) } };
+        var locked = LockInstance.Visual(withMotor, times, null, now, zone);
+        Assert.Equal("Trancada", locked.Big);
+        Assert.Equal("Abriu 14:32 · digital", locked.Detail);
+        Assert.Equal(SlIcon.Lock, locked.Icon);
+    }
+
+    [Fact]
+    public async Task Lock_reads_opening_times_while_awake()
+    {
+        _tuya.Shadow["k1"] = JsonNode.Parse("""[{"code":"unlock_card","value":3,"time":1766160000000}]""")!.AsArray();
+        var door = await Create<LockInstance>(new LockWidget(), WidgetSize.Small, ("device", "k1"));
+        for (var i = 0; i < 50 && _hub.LockTimes("k1").Count == 0; i++)
+            await Task.Delay(20);
+        Assert.True(_hub.LockTimes("k1").ContainsKey("unlock_card"));
     }
 
     [Fact]
@@ -248,7 +359,7 @@ public sealed class WidgetTests : IDisposable
     [Fact]
     public void Manifests_are_valid_and_unique()
     {
-        SlWidgetBase[] widgets = [new LightWidget(), new SwitchWidget(), new SensorWidget(), new AcWidget(), new CommandWidget()];
+        SlWidgetBase[] widgets = [new LightWidget(), new SwitchWidget(), new SensorWidget(), new AcWidget(), new CommandWidget(), new LockWidget()];
         foreach (var widget in widgets)
             widget.Manifest.Validate();
         Assert.Equal(widgets.Length, widgets.Select(w => w.Manifest.Id).Distinct().Count());
