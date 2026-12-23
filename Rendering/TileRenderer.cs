@@ -30,11 +30,9 @@ public static class TileRenderer
                 ? TilePalette.Tint(accent, 0.22)
                 : TilePalette.Background;
             g.Clear(background);
-            // O símbolo do Smart Life grande no canto, nas cores da marca: degradê do azul (em cima) para o branco (embaixo),
-            // misturado ao fundo para marcar o tile sem brigar com a informação. Vale também para o tile sem conteúdo
-            // (sem chave, sem dispositivo, offline), que antes ficava quase preto.
-            var (blue, white) = visual.Layout == TileLayout.Catalog ? (0.70, 0.40) : (0.55, 0.30);
-            DrawLogo(g, size, TilePalette.Blend(background, TilePalette.Brand, blue), TilePalette.Blend(background, Color.White, white));
+            // O símbolo do Smart Life no canto, como o ícone do app: casa branca sobre o quadrado azul. Misturado ao fundo
+            // (LogoStrength) para marcar o tile sem brigar com o valor grande; as cores de estado ficam no fundo do tile.
+            DrawLogo(g, size, background);
 
             var mini = size.Height < 100;
             var wide = size.Width >= size.Height * 2.2f;
@@ -328,17 +326,31 @@ public static class TileRenderer
         return new Bitmap(source);
     }
 
-    /// <summary>O símbolo grande no canto inferior direito, saindo do tile, em degradê de <paramref name="top"/> para <paramref name="bottom"/>.</summary>
-    private static void DrawLogo(Graphics g, PixelSize size, Color top, Color bottom)
+    /// <summary>Quanto do ícone do app aparece sobre o fundo (1 = cores cheias).</summary>
+    internal const double LogoStrength = 0.55;
+
+    /// <summary>Azul de cima e de baixo do quadrado do ícone do Smart Life.</summary>
+    private static readonly Color LogoBlueTop = Color.FromArgb(0x3A, 0x9A, 0xFF);
+    private static readonly Color LogoBlueBottom = Color.FromArgb(0x10, 0x6A, 0xF0);
+
+    /// <summary>O ícone do app no canto inferior direito, saindo um pouco do tile: quadrado azul e casa branca.</summary>
+    private static void DrawLogo(Graphics g, PixelSize size, Color background)
     {
-        var side = (int)Math.Round(size.Height * 1.2f);
-        var rect = new Rectangle((int)(size.Width - side * 0.66f), (int)(size.Height - side * 0.72f), side, side);
-        var key = (side, side, top.ToArgb(), bottom.ToArgb());
+        var side = (int)Math.Round(size.Height * 0.95f);
+        var rect = new RectangleF(size.Width - side * 0.78f, size.Height - side * 0.78f, side, side);
+        var top = TilePalette.Blend(background, LogoBlueTop, LogoStrength);
+        var bottom = TilePalette.Blend(background, LogoBlueBottom, LogoStrength);
+        using (var path = SlGlyphs.Rounded(rect, side * 0.23f))
+        using (var brush = new LinearGradientBrush(new PointF(0, rect.Top - 1), new PointF(0, rect.Bottom + 1), top, bottom))
+            g.FillPath(brush, path);
+        var houseSide = (int)Math.Round(side * 0.64f);
+        var house = TilePalette.Blend(background, Color.White, LogoStrength);
+        var key = (houseSide, houseSide, house.ToArgb(), house.ToArgb());
         if (Logos.Count > 48)
             Logos.Clear(); // poucos tamanhos e cores na prática; isto só evita crescer sem fim
-        var logo = Logos.GetOrAdd(key, _ => Colorize(side, top, bottom));
+        var logo = Logos.GetOrAdd(key, _ => Colorize(houseSide, house, house));
         lock (logo)
-            g.DrawImage(logo, rect);
+            g.DrawImage(logo, new RectangleF(rect.X + side * 0.18f, rect.Y + side * 0.17f, houseSide, houseSide));
     }
 
     /// <summary>O símbolo pintado com o degradê (diagonal, de cima à esquerda para baixo à direita).</summary>
