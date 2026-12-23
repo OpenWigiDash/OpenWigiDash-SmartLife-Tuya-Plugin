@@ -29,18 +29,12 @@ public static class TileRenderer
             var background = visual.Accent is { } accent && visual.Layout is TileLayout.Standard or TileLayout.Sensor
                 ? TilePalette.Tint(accent, 0.22)
                 : TilePalette.Background;
-            var clear = visual.Layout == TileLayout.Offline ? Color.Black : background;
-            g.Clear(clear);
-            // O símbolo do Smart Life grande no canto, em degradê do fundo para um tom mais claro (puxado para o azul da
-            // marca em repouso, para a cor do estado quando ligado). Marca o tile sem brigar com a informação.
-            var strength = visual.Layout switch
-            {
-                TileLayout.Offline => 0.06,
-                TileLayout.Catalog => 0.16,
-                _ => 0.11,
-            };
-            var hue = visual.Accent ?? TilePalette.Brand;
-            DrawLogo(g, size, TilePalette.Blend(clear, TilePalette.Blend(Color.White, hue, 0.5), strength), TilePalette.Blend(clear, Color.White, strength * 0.25));
+            g.Clear(background);
+            // O símbolo do Smart Life grande no canto, nas cores da marca: degradê do azul (em cima) para o branco (embaixo),
+            // misturado ao fundo para marcar o tile sem brigar com a informação. Vale também para o tile sem conteúdo
+            // (sem chave, sem dispositivo, offline), que antes ficava quase preto.
+            var (blue, white) = visual.Layout == TileLayout.Catalog ? (0.70, 0.40) : (0.55, 0.30);
+            DrawLogo(g, size, TilePalette.Blend(background, TilePalette.Brand, blue), TilePalette.Blend(background, Color.White, white));
 
             var mini = size.Height < 100;
             var wide = size.Width >= size.Height * 2.2f;
